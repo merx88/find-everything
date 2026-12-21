@@ -6,7 +6,7 @@
 
 **Architecture:** 엔진 하나(`src/engine.ts`)가 요청을 받아 옷 인식 → 상품 찾기 → 검증 → 가격대 선택 → 답장 구성을 순서대로 돌린다. 채널(지금은 테스트 화면), 쇼핑 검색 수단, 이미지 검색 수단, 제휴 링크 변환기는 전부 인터페이스 뒤에 두고 주입한다. 외부 호출(Claude, 네이버, 이미지 검색)은 모두 주입 가능한 함수라 테스트는 가짜로 돈다.
 
-**Tech Stack:** Node 22.13 이상, TypeScript(ESM), vitest, zod, `@anthropic-ai/sdk`, sharp, 시스템 ffmpeg, Hono(`hono`, `@hono/node-server`), 내장 `node:sqlite`.
+**Tech Stack:** Node 22.13 이상, TypeScript(ESM), vitest, zod 4, OpenRouter(HTTP 직접 호출), sharp, 시스템 ffmpeg, Hono(`hono`, `@hono/node-server`), 내장 `node:sqlite`.
 
 **Spec:** `docs/superpowers/specs/2026-12-20-insta-outfit-finder-design.md` (이하 "기획서"). 이 계획은 기획서 11장의 **1단계만** 다룬다. 2단계(인스타 연결: 웹훅, 묶음 대기, 중복 제거), 3단계(공개), 4단계(제휴 링크 실제 연동)는 각각 별도 계획으로 쓴다.
 
@@ -21,7 +21,8 @@
 - 응답 시간: 접수 문구는 다른 작업보다 먼저 보낸다. 전체 처리가 30초(`FE_TIMEOUT_MS`)를 넘으면 중단하고 오류 문구를 보낸다.
 - 카드 제목과 부제는 80자 이내, 버튼(빠른 답장) 글자는 20자 이내, 버튼은 최대 13개.
 - 쇼핑몰이나 인스타 페이지를 직접 긁지 않는다. 상품 정보는 검색 수단의 응답에서만 얻는다.
-- AI 모델 기본값은 `claude-opus-5-5`, 추론 강도 기본값은 `low`. 둘 다 환경 변수(`FE_MODEL`, `FE_EFFORT`)로 바꾼다. 비용 목표는 답장 1건 50원 이하이며, 모든 요청의 비용 추정을 기록해 평가에서 비교한다.
+- **AI 호출은 전부 OpenRouter를 거친다 [운영자 결정].** 운영자가 여러 모델을 바꿔 가며 최적을 찾기 위해서다. 모델은 `FE_MODEL`(OpenRouter 모델 ID)로 정하고, 단계별로 다르게 쓰려면 `FE_MODEL_RECOGNIZE`, `FE_MODEL_VERIFY`, `FE_MODEL_FOLLOWUP`으로 덮어쓴다. 테스트 화면과 평가 실행에서는 요청마다 모델을 지정할 수 있다. 기본 모델은 두지 않는다. `FE_MODEL`이 없으면 시작할 때 오류를 낸다.
+- 비용 목표는 답장 1건 50원 이하다. 모든 요청의 비용(OpenRouter가 돌려주는 값)과 쓴 모델을 기록해 평가에서 비교한다.
 - 타인의 콘텐츠가 들어가는 `data/`, `eval/samples/`, `eval/runs/`는 git에 올리지 않는다.
 - 비밀 값(API 키)은 `.env`에만 두고 커밋하지 않는다.
 
@@ -134,6 +135,7 @@ export interface Trace {
   requestId: string; steps: { name: string; ms: number }[]; warnings: string[];
   recognition: Recognition | null; candidateCount: number; verified: Verified[];
   outcome: Outcome | null; costKrw: number; error: string | null;
+  models: Partial<Record<"recognize" | "verify" | "followup", string>>;
 }
 export interface EngineResult { messages: OutMessage[]; trace: Trace }
 ```
@@ -141,8 +143,11 @@ export interface EngineResult { messages: OutMessage[]; trace: Trace }
 ```ts
 // src/config.ts
 export interface Config {
-  model: string;            // FE_MODEL, 기본 "claude-opus-5-5"
-  effort: "low" | "medium" | "high" | "xhigh" | "max"; // FE_EFFORT, 기본 "low"
+  openRouterApiKey: string | null; // OPENROUTER_API_KEY
+  openRouterBase: string;   // OPENROUTER_BASE, 기본 "https://openrouter.ai/api/v1"
+  model: string | null;     // FE_MODEL (OpenRouter 모델 ID). 기본값 없음
+  modelRecognize: string | null; modelVerify: string | null; modelFollowup: string | null; // FE_MODEL_RECOGNIZE 등, 없으면 model
+  effort: "low" | "medium" | "high" | null; // FE_EFFORT, 기본 null(보내지 않음)
   naverClientId: string | null; naverClientSecret: string | null;
   naverApiBase: string;     // NAVER_API_BASE, 기본 "https://openapi.naver.com"
   imageSearch: "none" | "vision" | "lens"; // FE_IMAGE_SEARCH, 기본 "none"
@@ -160,7 +165,7 @@ export interface Config {
 }
 ```
 
-- [ ] **Step 1: 뼈대 만들기.** `package.json`은 `"type": "module"`, `"engines": {"node": ">=22.13"}`, scripts `dev`(`tsx watch src/server.ts`), `start`(`tsx src/server.ts`), `test`(`vitest run`), `typecheck`(`tsc --noEmit`), `eval`(`tsx src/eval/run.ts`). 의존성: `@anthropic-ai/sdk`, `zod`, `sharp`, `hono`, `@hono/node-server`. 개발 의존성: `typescript`, `tsx`, `vitest`, `@types/node`. `tsconfig.json`은 `strict`, `module`/`moduleResolution` `NodeNext`, `target` `ES2023`. `.gitignore`에 `node_modules`, `.env`, `data/`, `eval/samples/`, `eval/runs/`. `.env.example`에 위 Config의 모든 환경 변수 이름과 기본값, `ANTHROPIC_API_KEY=`.
+- [ ] **Step 1: 뼈대 만들기.** `package.json`은 `"type": "module"`, `"engines": {"node": ">=22.13"}`, scripts `dev`(`tsx watch src/server.ts`), `start`(`tsx src/server.ts`), `test`(`vitest run`), `typecheck`(`tsc --noEmit`), `eval`(`tsx src/eval/run.ts`). 의존성: `zod`(4 버전), `sharp`, `hono`, `@hono/node-server`. 개발 의존성: `typescript`, `tsx`, `vitest`, `@types/node`. `tsconfig.json`은 `strict`, `module`/`moduleResolution` `NodeNext`, `target` `ES2023`. `.gitignore`에 `node_modules`, `.env`, `data/`, `eval/samples/`, `eval/runs/`. `.env.example`에 위 Config의 모든 환경 변수 이름과 기본값.
 
 - [ ] **Step 2: 실패하는 테스트 쓰기**
 
@@ -169,8 +174,9 @@ export interface Config {
 import { loadConfig } from "../src/config.js";
 test("기본값", () => {
   const c = loadConfig({});
-  expect(c.model).toBe("claude-opus-5-5");
-  expect(c.effort).toBe("low");
+  expect(c.model).toBeNull();
+  expect(c.effort).toBeNull();
+  expect(c.openRouterBase).toBe("https://openrouter.ai/api/v1");
   expect(c.imageSearch).toBe("none");
   expect(c.dailyLimit).toBe(30);
   expect(c.verifyMax).toBe(12);
@@ -179,8 +185,10 @@ test("기본값", () => {
   expect(c.naverApiBase).toBe("https://openapi.naver.com");
 });
 test("환경 변수로 덮어쓰기", () => {
-  const c = loadConfig({ FE_MODEL: "claude-haiku-5-5", FE_IMAGE_SEARCH: "lens", FE_DAILY_LIMIT: "5" });
-  expect(c.model).toBe("claude-haiku-5-5");
+  const c = loadConfig({ FE_MODEL: "vendor/model-a", FE_MODEL_VERIFY: "vendor/model-b", FE_IMAGE_SEARCH: "lens", FE_DAILY_LIMIT: "5" });
+  expect(c.model).toBe("vendor/model-a");
+  expect(c.modelVerify).toBe("vendor/model-b");
+  expect(c.modelRecognize).toBeNull();
   expect(c.imageSearch).toBe("lens");
   expect(c.dailyLimit).toBe(5);
 });
@@ -197,7 +205,7 @@ test("잘못된 값은 오류", () => {
 
 ---
 
-### Task 2: Claude 호출 래퍼
+### Task 2: AI 호출 래퍼 (OpenRouter)
 
 **Files:**
 - Create: `src/llm/client.ts`
@@ -208,59 +216,89 @@ test("잘못된 값은 오류", () => {
 - Produces:
 
 ```ts
+export type LlmStep = "recognize" | "verify" | "followup";
 export type LlmContent =
   | { type: "text"; text: string }
   | { type: "image"; jpeg: Buffer };
-export interface LlmCall<T> { system: string; content: LlmContent[]; schema: z.ZodType<T>; maxTokens?: number } // 기본 4000
+export interface LlmCall<T> { step: LlmStep; system: string; content: LlmContent[]; schema: z.ZodType<T>; schemaName: string; maxTokens?: number } // 기본 4000
 export interface LlmResult<T> { data: T; costKrw: number; ms: number; model: string }
 export interface Llm { call<T>(req: LlmCall<T>): Promise<LlmResult<T>> }
-export class LlmRefusalError extends Error {}
-export interface AnthropicLike { beta: { messages: { parse(args: any): Promise<any> } } } // 테스트에서 가짜로 바꾸기 위한 최소 형태
-export function createLlm(config: Config, client?: AnthropicLike): Llm;
-export function estimateCostKrw(model: string, inputTokens: number, outputTokens: number, krwPerUsd: number): number;
+export class LlmOutputError extends Error {}   // 응답이 비었거나 JSON이 아니거나 스키마에 안 맞음
+export class LlmApiError extends Error { status: number }
+export interface ModelOverride { model?: string; recognize?: string; verify?: string; followup?: string }
+export function resolveModel(config: Config, step: LlmStep, override?: ModelOverride): string; // 못 정하면 변수 이름을 담은 오류
+export function createLlm(config: Config, override?: ModelOverride, fetchFn?: typeof fetch): Llm;
+export function extractJson(text: string): unknown; // 코드 울타리를 벗기고 첫 `{`부터 마지막 `}`까지를 파싱. 실패하면 LlmOutputError
 ```
 
-- 호출 형태: `client.beta.messages.parse({ model, max_tokens, system, messages: [{ role: "user", content }], output_config: { effort: config.effort, format: zodOutputFormat(schema) }, ...fallbackParams })`. `zodOutputFormat`은 `@anthropic-ai/sdk/helpers/zod`에서 가져온다. 이미지는 `{ type: "image", source: { type: "base64", media_type: "image/jpeg", data } }`.
-- `fallbackParams`: 모델 이름이 `claude-opus-5`, `claude-fable-5-`, `claude-sonnet-5-5` 중 하나로 시작하면 `{ betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }`, 아니면 빈 객체. (AI가 요청을 거절했을 때 다른 모델로 자동 재시도하는 기능이다.)
-- `thinking`, `temperature`는 보내지 않는다.
-- `stop_reason === "refusal"`이거나 `parsed_output`이 null이면 `LlmRefusalError`를 던진다.
-- 단가(100만 토큰당 달러, 입력/출력): `claude-opus-5-5` 4/20, `claude-sonnet-5-5` 2/10, `claude-haiku-5-5` 0.1/0.5. 표에 없는 모델은 비용 0.
-- 재시도 루프를 직접 쓰지 않는다(SDK가 한다). 설치된 SDK 타입이 위 호출 형태를 거부하면 `node_modules/@anthropic-ai/sdk`의 타입 정의를 보고 형태만 맞춘다. 거절 처리와 비용 계산은 빼지 않는다.
+- 모델 결정 순서: `override[step]` → `override.model` → `config.model{Step}` → `config.model`. 모두 없으면 오류(`FE_MODEL`을 메시지에 넣는다).
+- 요청: `POST {openRouterBase}/chat/completions`, 헤더 `Authorization: Bearer {openRouterApiKey}`, `Content-Type: application/json`. 본문:
+
+```json
+{ "model": "...", "max_tokens": 4000,
+  "messages": [ { "role": "system", "content": "<system>\n\n<스키마 안내>" },
+                { "role": "user", "content": [ { "type": "text", "text": "..." },
+                    { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,..." } } ] } ],
+  "response_format": { "type": "json_schema", "json_schema": { "name": "<schemaName>", "strict": true, "schema": { } } },
+  "usage": { "include": true } }
+```
+
+- `schema`는 `z.toJSONSchema(schema)`로 만든다. 스키마 안내는 "아래 JSON 스키마에 맞는 JSON 하나만 답한다"는 문장과 스키마 본문이다. 구조화 출력을 지원하지 않는 모델에서도 돌아가게 하려는 것이다.
+- `config.effort`가 있으면 본문에 `"reasoning": { "effort": ... }`를 넣고, 없으면 넣지 않는다.
+- 응답 처리: `choices[0].message.content`를 `extractJson`으로 파싱하고 zod로 검증한다. 실패하면 `LlmOutputError`. 비용은 `usage.cost`(달러)가 숫자면 `× krwPerUsd`, 없으면 0. `model`은 응답의 `model`(없으면 요청한 모델).
+- 상태 코드 400 또는 404면 `response_format`을 뺀 본문으로 **한 번만** 다시 보낸다(구조화 출력 미지원 모델 대비). 그래도 200이 아니거나 다른 상태 코드면 `LlmApiError`.
+- 요청 제한 시간은 두지 않는다(엔진의 30초 제한이 전체를 덮는다). `openRouterApiKey`가 없으면 호출 시 오류.
+- 스키마를 쓰는 쪽(Task 4, 7, 11)은 선택 값 대신 `nullable`을 쓴다(엄격 모드는 모든 필드가 필수).
 
 - [ ] **Step 1: 실패하는 테스트 쓰기**
 
 ```ts
-// tests/llm/client.test.ts  (fakeClient는 beta.messages.parse를 vi.fn으로 가진 객체)
-test("비용 계산", () => {
-  expect(estimateCostKrw("claude-opus-5-5", 1_000_000, 0, 1400)).toBe(5600);
-  expect(estimateCostKrw("claude-opus-5-5", 0, 1_000_000, 1400)).toBe(28000);
-  expect(estimateCostKrw("claude-haiku-5-5", 1_000_000, 1_000_000, 1400)).toBeCloseTo(840);
-  expect(estimateCostKrw("unknown-model", 1000, 1000, 1400)).toBe(0);
+// tests/llm/client.test.ts  (fakeFetch는 준비된 Response를 차례로 돌려주는 vi.fn)
+const ok = (content: string, extra = {}) => new Response(JSON.stringify({ model: "vendor/model-a",
+  choices: [{ message: { content } }], usage: { prompt_tokens: 10, completion_tokens: 5, cost: 0.01 }, ...extra }));
+test("모델 결정 순서", () => {
+  const cfg = loadConfig({ FE_MODEL: "a", FE_MODEL_VERIFY: "b" });
+  expect(resolveModel(cfg, "recognize")).toBe("a");
+  expect(resolveModel(cfg, "verify")).toBe("b");
+  expect(resolveModel(cfg, "verify", { model: "c" })).toBe("c");
+  expect(resolveModel(cfg, "verify", { model: "c", verify: "d" })).toBe("d");
+  expect(() => resolveModel(loadConfig({}), "recognize")).toThrow(/FE_MODEL/);
 });
-test("구조화 출력과 비용을 돌려준다", async () => {
-  const parse = vi.fn().mockResolvedValue({ stop_reason: "end_turn", parsed_output: { n: 1 },
-    usage: { input_tokens: 1000, output_tokens: 100 }, model: "claude-opus-5-5" });
-  const llm = createLlm(loadConfig({}), { beta: { messages: { parse } } });
-  const r = await llm.call({ system: "s", content: [{ type: "text", text: "t" }], schema: z.object({ n: z.number() }) });
+test("구조화 출력, 비용, 모델을 돌려준다", async () => {
+  const f = vi.fn().mockResolvedValue(ok('{"n":1}'));
+  const llm = createLlm(loadConfig({ FE_MODEL: "vendor/model-a", OPENROUTER_API_KEY: "k" }), undefined, f);
+  const r = await llm.call({ step: "recognize", system: "s", content: [{ type: "text", text: "t" }, { type: "image", jpeg: Buffer.from("x") }],
+    schema: z.object({ n: z.number() }), schemaName: "test" });
   expect(r.data).toEqual({ n: 1 });
-  expect(r.costKrw).toBeCloseTo((1000 * 4 + 100 * 20) / 1e6 * 1400);
-  const arg = parse.mock.calls[0][0];
-  expect(arg.model).toBe("claude-opus-5-5");
-  expect(arg.output_config.effort).toBe("low");
-  expect(arg.fallbacks).toBe("default");
-  expect(arg.betas).toEqual(["server-side-fallback-2026-07-01"]);
-  expect(arg.thinking).toBeUndefined();
+  expect(r.costKrw).toBeCloseTo(14);         // 0.01달러 × 1400
+  expect(r.model).toBe("vendor/model-a");
+  const [url, init] = f.mock.calls[0]; const body = JSON.parse(init.body);
+  expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
+  expect(init.headers.Authorization).toBe("Bearer k");
+  expect(body.model).toBe("vendor/model-a");
+  expect(body.response_format.type).toBe("json_schema");
+  expect(body.response_format.json_schema).toMatchObject({ name: "test", strict: true });
+  expect(body.messages[1].content[1]).toEqual({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + Buffer.from("x").toString("base64") } });
+  expect(body.reasoning).toBeUndefined();
 });
-test("haiku는 fallbacks를 보내지 않는다", async () => { /* FE_MODEL=claude-haiku-5-5 → arg.fallbacks, arg.betas 둘 다 undefined */ });
-test("이미지는 base64 jpeg 블록이 된다", async () => { /* content[0] = {type:"image", source:{type:"base64", media_type:"image/jpeg", data: buf.toString("base64")}} */ });
-test("거절이면 LlmRefusalError", async () => { /* stop_reason "refusal" → rejects.toThrow(LlmRefusalError) */ });
-test("parsed_output이 null이면 LlmRefusalError", async () => {});
+test("FE_EFFORT가 있으면 reasoning을 보낸다", async () => { /* FE_EFFORT=low → body.reasoning 은 {effort:"low"} */ });
+test("코드 울타리로 감싼 JSON도 읽는다", async () => { /* content '```json\n{"n":2}\n```' → data {n:2} */ });
+test("스키마에 안 맞으면 LlmOutputError", async () => { /* content '{"n":"x"}' → rejects.toThrow(LlmOutputError) */ });
+test("JSON이 아니면 LlmOutputError", async () => {});
+test("400이면 response_format 없이 한 번 다시 보낸다", async () => {
+  const f = vi.fn().mockResolvedValueOnce(new Response("{}", { status: 400 })).mockResolvedValueOnce(ok('{"n":3}'));
+  // 결과 data {n:3}, f 호출 2번, 두 번째 본문에 response_format 없음
+});
+test("다시 보내도 실패하면 LlmApiError", async () => { /* 400, 400 → rejects.toThrow(LlmApiError), 호출 2번 */ });
+test("500은 다시 보내지 않고 LlmApiError", async () => { /* 호출 1번, error.status 500 */ });
+test("usage.cost가 없으면 비용 0", async () => {});
+test("키가 없으면 오류", async () => { /* OPENROUTER_API_KEY 없음 → rejects.toThrow(/OPENROUTER_API_KEY/) */ });
 ```
 
 - [ ] **Step 2: 실패 확인.** Run: `npx vitest run tests/llm/client.test.ts` → FAIL
-- [ ] **Step 3: 구현.** `client` 인자가 없으면 `new Anthropic()`.
+- [ ] **Step 3: 구현**
 - [ ] **Step 4: 통과 확인.** Run: `npx vitest run tests/llm/client.test.ts && npm run typecheck` → PASS
-- [ ] **Step 5: Commit** `git commit -am "Add Claude call wrapper with structured output and cost estimate"`
+- [ ] **Step 5: Commit** `git commit -am "Add OpenRouter call wrapper with structured output and cost"`
 
 ---
 
@@ -874,12 +912,13 @@ test("지난 카드가 없으면 cheaper는 조건을 바꾸지 않는다", asyn
 
 ```ts
 export interface EngineDeps {
-  config: Config; llm: Llm; store: Store;
+  config: Config; llm: Llm; store: Store;   // llm은 요청마다 다른 모델을 쓸 수 있게 handle의 옵션으로도 바꿀 수 있다
   shopping: ShoppingProvider[]; imageSearch: ImageSearchProvider | null;
   converters: LinkConverter[]; fetchImage: ImageFetcher;
   now?: () => number; newId?: () => string;
 }
-export interface Engine { handle(req: EngineRequest, send?: (m: OutMessage) => Promise<void>): Promise<EngineResult> }
+export interface HandleOptions { send?: (m: OutMessage) => Promise<void>; llm?: Llm } // llm을 주면 이 요청만 그 llm을 쓴다
+export interface Engine { handle(req: EngineRequest, opts?: HandleOptions): Promise<EngineResult> }
 export function createEngine(deps: EngineDeps): Engine;
 ```
 
@@ -916,9 +955,9 @@ findAndReply(target, constraints, queriesOverride):
 
 모든 메시지는 send가 있으면 만들어지는 대로 send로도 보낸다.
 전체를 timeoutMs와 경주시킨다. 시간 초과나 예기치 못한 예외 → [ack(이미 보냈으면), MSG.error], trace.error에 메시지.
-LlmRefusalError도 MSG.error로 처리한다.
+LlmOutputError와 LlmApiError도 MSG.error로 처리한다.
 끝에 항상 addRecord (kind = req의 kind / "followup" / "button" / "help" / "limit" / "unsupported").
-trace.steps에는 frames, recognize, gather, verify, select, compose의 소요 시간을, costKrw에는 llm과 이미지 검색 비용 합계를 담는다.
+trace.steps에는 frames, recognize, gather, verify, select, compose의 소요 시간을, costKrw에는 llm과 이미지 검색 비용 합계를, trace.models에는 단계별로 실제 쓴 모델 이름을 담는다.
 ```
 
 - [ ] **Step 1: 실패하는 테스트 쓰기.** 가짜 `llm`(스키마 모양을 보고 인식, 검증, 후속 중 어떤 호출인지 구분해 준비된 값을 돌려준다), 가짜 쇼핑 수단, 임시 폴더의 실제 `Store`를 쓴다.
@@ -926,7 +965,7 @@ trace.steps에는 frames, recognize, gather, verify, select, compose의 소요 �
 ```ts
 test("시나리오 1: 같은 상품", async () => {
   const sent: OutMessage[] = [];
-  const r = await engine.handle(mediaReq({ caption: "코트 @브랜드A 하프코트", text: "이 코트 찾아줘" }), async m => { sent.push(m); });
+  const r = await engine.handle(mediaReq({ caption: "코트 @브랜드A 하프코트", text: "이 코트 찾아줘" }), { send: async m => { sent.push(m); } });
   expect(sent[0]).toEqual({ type: "text", text: "찾는 중이에요 👀" });
   expect(r.messages[1]).toEqual({ type: "text", text: "찾았어요! 같은 상품이에요 ✨" });
   expect(r.messages[2].type).toBe("cards");
@@ -952,7 +991,7 @@ test("영상이 아닌 파일을 영상으로 올림", async () => { expect(text
 test("unsupported 요청", async () => { expect(texts(r)).toEqual([MSG.unsupported]); });
 test("하루 한도", async () => { /* dailyLimit 2, 세 번째 요청 → [MSG.dailyLimit], llm 호출 수 변화 없음 */ });
 test("시간 초과", async () => { /* timeoutMs 50, llm이 200ms 지연 → [MSG.ack, MSG.error], trace.error 채워짐 */ });
-test("llm 거절은 오류 문구", async () => {});
+test("llm 출력 오류와 API 오류는 오류 문구", async () => {});
 test("범위 밖 물건은 안내가 붙고 기록에 scope out", async () => {});
 test("제휴 변환기가 있으면 고지가 붙는다", async () => {});
 ```
@@ -983,8 +1022,8 @@ API:
 
 | 경로 | 입력 | 출력 |
 |---|---|---|
-| `POST /api/request` | multipart: `userId`(기본 `tester`), `kind`(`reel`/`post`/`screenshot`), `file`(선택), `caption`, `text` | `EngineResult` JSON. `file`이 있으면 media 요청(MIME이 `video/`로 시작하면 `dataDir/uploads/`에 저장해 video로), 없고 `text`가 있으면 text 요청, 둘 다 없으면 400 |
-| `POST /api/button` | JSON `{userId, payload}` | `EngineResult` JSON |
+| `POST /api/request` | multipart: `userId`(기본 `tester`), `kind`(`reel`/`post`/`screenshot`), `file`(선택), `caption`, `text`, `model`(선택, 이 요청만 쓸 OpenRouter 모델 ID) | `EngineResult` JSON. `file`이 있으면 media 요청(MIME이 `video/`로 시작하면 `dataDir/uploads/`에 저장해 video로), 없고 `text`가 있으면 text 요청, 둘 다 없으면 400 |
+| `POST /api/button` | JSON `{userId, payload, model?}` | `EngineResult` JSON |
 | `GET /api/records?limit=50` | | `RequestRecord[]` |
 | `GET /media/public-crops/<파일>` | | `dataDir/public-crops/<파일>` |
 | `GET /media/<requestId>/<파일>` | | `dataDir/media/<requestId>/<파일>`. 두 경로 모두 해석한 경로에 `..`이 있거나 해당 폴더를 벗어나면 400 |
@@ -993,12 +1032,14 @@ API:
 - 업로드 한도는 100MB. 넘으면 413.
 - `buildEngine`: 네이버 키가 있으면 네이버 수단을 넣는다. `imageSearch`가 `vision`이면 Vision 수단, `lens`면 Lens 수단을 넣되 `publish`는 잘라 낸 이미지를 `dataDir/public-crops/<id>.jpg`에 쓰고 `${publicBaseUrl}/media/public-crops/<id>.jpg`를 돌려준다. `lens`인데 `serpApiKey`나 `publicBaseUrl`이 없거나, `vision`인데 `googleVisionApiKey`가 없으면 시작할 때 변수 이름을 담은 오류를 낸다. 변환기는 빈 배열.
 - 서버 시작 시 `store.purgeMedia(Date.now())`를 한 번 부르고 24시간마다 다시 부른다.
-- `public/index.html`(빌드 도구 없이 순수 HTML과 스크립트): 왼쪽에 입력 폼(파일, 종류, 캡션, 사용자 글, 사용자 ID). 오른쪽에 답장 미리보기(말풍선, 카드, 버튼. 버튼을 누르면 `/api/button` 호출)와 그 아래 내부 과정(인식된 품목 표, 후보 수, 후보별 판정과 유사도, 단계별 시간, 비용 추정, 경고, 오류). 내부 과정의 문자열은 `textContent`로 넣는다(HTML로 넣지 않는다).
-- `README.md`: 필요한 것(Node 22.13 이상, ffmpeg), `.env` 채우는 법(Anthropic 키는 `ant auth login` 또는 `ANTHROPIC_API_KEY`), `npm run dev`, 테스트 화면 주소, Lens 비교를 하려면 공개 주소(터널)가 필요하다는 점.
+- `model`이 오면 `createLlm(config, { model })`로 만든 llm을 `handle`의 `opts.llm`으로 넘긴다.
+- `public/index.html`(빌드 도구 없이 순수 HTML과 스크립트): 왼쪽에 입력 폼(파일, 종류, 캡션, 사용자 글, 사용자 ID, 모델 ID. 모델 ID는 브라우저에 기억해 둔다). 내부 과정에 단계별로 쓴 모델을 보여 준다. 오른쪽에 답장 미리보기(말풍선, 카드, 버튼. 버튼을 누르면 `/api/button` 호출)와 그 아래 내부 과정(인식된 품목 표, 후보 수, 후보별 판정과 유사도, 단계별 시간, 비용 추정, 경고, 오류). 내부 과정의 문자열은 `textContent`로 넣는다(HTML로 넣지 않는다).
+- `README.md`: 필요한 것(Node 22.13 이상, ffmpeg), `.env` 채우는 법(OpenRouter 키와 모델 ID), `npm run dev`, 테스트 화면 주소, Lens 비교를 하려면 공개 주소(터널)가 필요하다는 점.
 
 - [ ] **Step 1: 실패하는 테스트 쓰기** (`createApp`에 가짜 엔진을 넣고 `app.request`로 호출)
 
 ```ts
+test("model을 주면 그 모델의 llm이 opts.llm으로 넘어간다", async () => {});
 test("파일이 있으면 media 요청", async () => {
   const fd = new FormData(); fd.set("kind", "post"); fd.set("caption", "c"); fd.set("file", new File([png], "a.png", { type: "image/png" }));
   const res = await app.request("/api/request", { method: "POST", body: fd });
@@ -1049,11 +1090,11 @@ export function runSamples(samplesDir: string, runDir: string, engine: Engine): 
 export function summarize(results: RunResult[], grades: Record<string, Grade>): Summary;
 ```
 
-- `npm run eval -- --label <이름>`: `eval/samples`의 모든 샘플을 한 번에 하나씩 엔진에 넣는다. 샘플마다 사용자 ID를 `eval-<sampleId>`로 달리해 기억이 섞이지 않게 하고, 평가용 엔진은 하루 한도를 적용하지 않는다(`dailyLimit`을 무한대로). 결과는 `eval/runs/<YYYYMMDD-HHmmss>-<label>/results.json`. 끝나면 요약(등급 없이 시간과 비용만)을 출력한다. 샘플 하나가 예외를 내도 나머지는 계속한다.
+- `npm run eval -- --label <이름> [--model <모델 ID>]`(`--model`은 이번 실행만 쓸 모델. 실행 폴더의 `run.json`에 쓴 모델과 설정을 남긴다): `eval/samples`의 모든 샘플을 한 번에 하나씩 엔진에 넣는다. 샘플마다 사용자 ID를 `eval-<sampleId>`로 달리해 기억이 섞이지 않게 하고, 평가용 엔진은 하루 한도를 적용하지 않는다(`dailyLimit`을 무한대로). 결과는 `eval/runs/<YYYYMMDD-HHmmss>-<label>/results.json`. 끝나면 요약(등급 없이 시간과 비용만)을 출력한다. 샘플 하나가 예외를 내도 나머지는 계속한다.
 - "같은 상품으로 표기"의 정의: `result.trace.outcome`이 `found`이고 `header`가 `same` 또는 `same_other_color`.
 - 평가 API: `GET /api/eval/runs`(실행 목록), `GET /api/eval/runs/:run`(`results.json`, `grades.json`, `summarize` 결과), `PUT /api/eval/runs/:run/grades/:sampleId`(본문 `Grade`, `grades.json`에 저장), `GET /api/eval/samples/:sampleId/media`(샘플 원본 파일). `:run`과 `:sampleId`는 `[A-Za-z0-9_-]`만 허용, 아니면 400.
 - `public/eval.html`: 실행을 고르면 샘플마다 원본 미디어, 정답 메모, 답장 미리보기, 채점 버튼(쓸 만함 / 아님, 같은 상품 표기가 있으면 맞음 / 틀림)이 보이고, 위쪽에 요약과 통과 여부가 보인다. 두 실행을 나란히 볼 수 있게 실행 선택 상자를 두 개 둔다.
-- `README.md`에 추가: 샘플 폴더 만드는 법(운영자가 캡처나 화면 녹화로 준비, `meta.json` 예시), 실행 방법, 이미지 검색 비교 절차(`FE_IMAGE_SEARCH=vision`과 `lens`로 각각 실행해 `/eval.html`에서 비교), 모델 비교 절차(`FE_MODEL`을 바꿔 실행).
+- `README.md`에 추가: 샘플 폴더 만드는 법(운영자가 캡처나 화면 녹화로 준비, `meta.json` 예시), 실행 방법, 이미지 검색 비교 절차(`FE_IMAGE_SEARCH=vision`과 `lens`로 각각 실행해 `/eval.html`에서 비교), 모델 비교 절차(`--model`을 바꿔 가며 실행하고 `/eval.html`에서 두 실행을 나란히 비교).
 
 - [ ] **Step 1: 실패하는 테스트 쓰기**
 
@@ -1092,9 +1133,9 @@ test("run 이름에 허용되지 않는 글자가 있으면 400", async () => {}
 
 자동 테스트만으로는 1단계가 끝나지 않는다. 다음은 실제 키와 실제 샘플이 있어야 한다.
 
-1. 운영자가 `.env`에 Anthropic, 네이버, 이미지 검색 키를 넣는다.
+1. 운영자가 `.env`에 OpenRouter, 네이버, 이미지 검색 키를 넣는다.
 2. 운영자가 평가 세트 20~30개를 `eval/samples/`에 준비한다(기획서 10장).
 3. `FE_IMAGE_SEARCH=vision`과 `lens`로 각각 평가를 돌리고, 운영자가 `/eval.html`에서 채점한다.
 4. 통과 기준(기획서 14장): 쓸 만한 답 80% 이상, 같은 상품 표기 정밀도 90% 이상. 응답 시간(절반 이상 10초 이내)과 건당 비용(50원 이하 목표)도 요약에서 확인한다.
-5. 기준에 못 미치면 지시문, 검색어 수, `FE_VERIFY_MAX`, `FE_MODEL`, `FE_EFFORT`를 바꿔 다시 돌린다. 모델 변경은 운영자가 결정한다.
+5. 기준에 못 미치면 지시문, 검색어 수, `FE_VERIFY_MAX`, 모델, `FE_EFFORT`를 바꿔 다시 돌린다. 어떤 모델을 쓸지는 운영자가 평가 결과를 보고 정한다.
 6. 첫 실제 호출에서 확인할 것: 네이버 응답 형태와 타겟 쇼핑몰 포함 범위, Lens 응답 형태.
