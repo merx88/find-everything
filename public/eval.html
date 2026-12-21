@@ -165,7 +165,8 @@ function renderAll() {
   for (const id of ids) {
     const any = slots.map((s) => loaded[s].results.find((r) => r.sampleId === id)).find(Boolean);
     const mediaUrl = `/api/eval/samples/${encodeURIComponent(id)}/media`;
-    const media = any.meta.kind === "reel" ? el("video", { src: mediaUrl, controls: "", muted: "", preload: "metadata" }) : el("img", { src: mediaUrl, alt: "원본", loading: "lazy" });
+    const isVideo = any.mediaKind ? any.mediaKind === "video" : any.meta.kind === "reel";
+    const media = isVideo ? el("video", { src: mediaUrl, controls: "", muted: "", preload: "metadata" }) : el("img", { src: mediaUrl, alt: "원본", loading: "lazy" });
     const original = el("div", { class: "original" }, [el("div", { class: "id", text: id + (any.meta.hasBrandClue ? " · 브랜드 단서 있음" : "") }), media]);
     for (const [label, value] of [["캡션", any.meta.caption], ["함께 보낸 말", any.meta.text], ["정답 메모", any.meta.note]]) {
       if (value) original.append(el("p", {}, [el("span", { class: "lbl", text: `${label}: ` }), document.createTextNode(value)]));

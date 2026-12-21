@@ -10,6 +10,8 @@ import { SampleMetaSchema, summarize, type RunResult } from "./summary.js";
 
 const IMAGE_NAMES = ["media.jpg", "media.jpeg", "media.png", "media.webp"];
 const VIDEO_NAMES = ["media.mp4", "media.mov", "media.webm"];
+/** 채점 화면의 주소에 들어가는 이름이라 이 글자만 허용한다 */
+const SAFE_SAMPLE_ID = /^[A-Za-z0-9_-]+$/;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -35,8 +37,15 @@ export async function runSamples(
   const entries = await readdir(samplesDir, { withFileTypes: true }).catch(() => []);
   const sampleIds = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
   const results: RunResult[] = [];
+  await mkdir(runDir, { recursive: true });
+  // 중간에 멈춰도 이미 돌린(비용을 낸) 결과가 남도록 샘플마다 쓴다
+  const save = () => writeFile(join(runDir, "results.json"), JSON.stringify(results, null, 2));
 
   for (const sampleId of sampleIds) {
+    if (!SAFE_SAMPLE_ID.test(sampleId)) {
+      warn(`${sampleId}: 폴더 이름은 영문, 숫자, -, _ 만 쓸 수 있어 건너뜁니다`);
+      continue;
+    }
     const dir = join(samplesDir, sampleId);
     let meta;
     try {
@@ -67,11 +76,11 @@ export async function runSamples(
     } catch (e) {
       result = failed(sampleId, message(e));
     }
-    results.push({ sampleId, meta, result, totalMs: Date.now() - started });
+    results.push({ sampleId, meta, result, totalMs: Date.now() - started, mediaKind: image ? "image" : "video" });
+    await save();
   }
 
-  await mkdir(runDir, { recursive: true });
-  await writeFile(join(runDir, "results.json"), JSON.stringify(results, null, 2));
+  await save();
   return results;
 }
 

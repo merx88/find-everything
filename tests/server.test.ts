@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.js";
 import type { Engine } from "../src/engine.js";
-import { buildEngine, createApp } from "../src/server.js";
+import { buildEngine, createApp, createPublicApp } from "../src/server.js";
 import { openStore, type Store } from "../src/store/db.js";
 import type { EngineResult, Trace } from "../src/types.js";
 import { jpeg } from "./helpers/fixtures.js";
@@ -221,5 +221,24 @@ describe("평가 API", () => {
     const res = await evalApp.request("/eval.html");
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("</html>");
+  });
+});
+
+describe("공개 전용 서버 (lens용)", () => {
+  test("잘라 낸 이미지만 내보내고 나머지는 전부 404", async () => {
+    mkdirSync(join(dir, "public-crops"), { recursive: true });
+    writeFileSync(join(dir, "public-crops", "a.jpg"), "crop");
+    mkdirSync(join(dir, "media", "r1"), { recursive: true });
+    writeFileSync(join(dir, "media", "r1", "frame-0.jpg"), "full frame");
+    const pub = createPublicApp(loadConfig({ FE_DATA_DIR: dir }));
+    const ok = await pub.request("/media/public-crops/a.jpg");
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toBe("image/jpeg");
+    expect(await ok.text()).toBe("crop");
+    for (const path of ["/", "/api/records", "/api/eval/runs", "/media/r1/frame-0.jpg", "/eval.html", "/media/public-crops/missing.jpg"]) {
+      expect((await pub.request(path)).status, path).toBe(404);
+    }
+    expect((await pub.request("/api/request", { method: "POST", body: form({ text: "x" }) })).status).toBe(404);
+    expect((await pub.request("/media/public-crops/..%2F..%2Ffe.db")).status).toBe(400);
   });
 });

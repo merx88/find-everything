@@ -40,6 +40,7 @@ test("샘플마다 엔진을 부르고 results.json을 쓴다", async () => {
   expect(reqs[1]).toMatchObject({ type: "media", userId: "eval-b-post", kind: "post", caption: "캡션", text: "이 코트", media: { kind: "image" } });
   expect(out[1].meta).toEqual({ kind: "post", caption: "캡션", text: "이 코트", note: "정답 메모", hasBrandClue: true });
   expect(out[1].result).toEqual(ok);
+  expect(out.map((r) => r.mediaKind)).toEqual(["video", "image"]);
   expect(typeof out[1].totalMs).toBe("number");
   expect(JSON.parse(readFileSync(join(runDir, "results.json"), "utf8"))).toEqual(JSON.parse(JSON.stringify(out)));
 });
@@ -83,4 +84,28 @@ test("meta.json이 없거나 깨졌거나 미디어가 없는 샘플은 건너�
 test("샘플 폴더가 없으면 빈 결과", async () => {
   const { engine } = fakeEngine();
   expect(await runSamples(join(samples, "missing"), runDir, engine)).toEqual([]);
+});
+
+test("채점 화면이 받지 못하는 폴더 이름은 건너뛰고 경고", async () => {
+  addSample("코트 01", "media.jpg", { kind: "post", hasBrandClue: false });
+  addSample("coat.v2", "media.jpg", { kind: "post", hasBrandClue: false });
+  addSample("coat-01", "media.jpg", { kind: "post", hasBrandClue: false });
+  const { engine } = fakeEngine();
+  const warnings: string[] = [];
+  const out = await runSamples(samples, runDir, engine, {}, (w) => warnings.push(w));
+  expect(out.map((r) => r.sampleId)).toEqual(["coat-01"]);
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toMatch(/영문, 숫자/);
+});
+
+test("샘플 하나가 끝날 때마다 results.json에 쓴다", async () => {
+  addSample("a", "media.jpg", { kind: "post", hasBrandClue: false });
+  addSample("b", "media.jpg", { kind: "post", hasBrandClue: false });
+  const seen: number[] = [];
+  const { engine } = fakeEngine(async (req) => {
+    if (req.userId === "eval-b") seen.push(JSON.parse(readFileSync(join(runDir, "results.json"), "utf8")).length);
+    return ok;
+  });
+  await runSamples(samples, runDir, engine);
+  expect(seen).toEqual([1]);
 });

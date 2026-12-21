@@ -36,6 +36,7 @@ interface World {
   dailyLimit?: number;
   timeoutMs?: number;
   converters?: LinkConverter[];
+  env?: Record<string, string>;
 }
 
 let photo: Buffer;
@@ -75,7 +76,7 @@ function setup(world: World) {
   let now = T0;
   let seq = 0;
   const engine: Engine = createEngine({
-    config: loadConfig({ FE_DATA_DIR: dir, FE_DAILY_LIMIT: String(world.dailyLimit ?? 30), FE_TIMEOUT_MS: String(world.timeoutMs ?? 30000) }),
+    config: loadConfig({ FE_DATA_DIR: dir, FE_DAILY_LIMIT: String(world.dailyLimit ?? 30), FE_TIMEOUT_MS: String(world.timeoutMs ?? 30000), ...world.env }),
     llm, store, shopping: [shopping], imageSearch: null, converters: world.converters ?? [],
     fetchImage: async () => photo,
     now: () => now,
@@ -315,4 +316,89 @@ test("send가 실패해도 처리는 끝까지 간다", async () => {
   const r = await w.engine.handle(mediaReq(), { send: async () => { throw new Error("전송 실패"); } });
   expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)"]);
   expect(r.trace.warnings.some((x) => x.includes("전송 실패"))).toBe(true);
+});
+
+test("시간 초과된 요청의 늦은 작업이 새 요청의 기억을 덮어쓰지 않는다", async () => {
+  const w = setup({ recognize: coatAndSlacks, products: coatProducts, llmDelayMs: 600, timeoutMs: 200 });
+  const a = await w.engine.handle(mediaReq());
+  expect(texts(a)).toEqual([MSG.ack, MSG.error]);
+  // 사용자가 다시 공유한다 (이번에는 빨리 끝난다)
+  w.world.llmDelayMs = 0;
+  w.world.recognize = recognition([rawItem({ label: "슬랙스", category: "슬랙스", queries: ["그레이 와이드 슬랙스"] })]);
+  const b = await w.engine.handle(mediaReq());
+  expect(texts(b)[1]).toBe(MSG.similarOnly);
+  await new Promise((res) => setTimeout(res, 900)); // A의 늦은 작업이 끝날 시간
+  const state = w.store.getConversation("u1", T0)!;
+  expect(state.requestId).toBe("req2");
+  expect(state.recognition.items[0].category).toBe("슬랙스");
+  // A는 멈췄다: 검증 호출은 B의 한 번뿐이고, A의 결과와 비용은 그대로다
+  expect(stepCalls(w.llmCalls, "verify")).toBe(1);
+  expect(a.trace.outcome).toBeNull();
+  expect(a.trace.costKrw).toBe(0);
+  expect(a.trace.recognition).toBeNull();
+});
+
+test("시간 초과되면 진행 중인 AI 호출에 취소 신호를 보낸다", async () => {
+  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts, llmDelayMs: 400, timeoutMs: 100 });
+  await w.engine.handle(mediaReq());
+  expect(w.llmCalls[0].signal?.aborted).toBe(true);
+});
+
+test("정상 처리에서는 취소 신호가 꺼진 채로 전달된다", async () => {
+  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts });
+  await w.engine.handle(mediaReq());
+  expect(w.llmCalls.map((c) => c.signal?.aborted)).toEqual([false, false]);
+});
+
+const brandedCoat = recognition([rawItem({ brand: "브랜드A", productName: "하프코트", brandSource: "caption" })], { maxPrice: 50000 });
+
+test("가격 상한 때문에 같은 상품이 빠졌으면 '살 곳을 못 찾았다'고 하지 않는다", async () => {
+  const w = setup({ recognize: brandedCoat, products: coatProducts, verdicts: { "브랜드A 하프코트": "same" } });
+  const r = await w.engine.handle(mediaReq({ text: "5만 원 이하로" }));
+  expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)"]);
+});
+
+test("가격 상한 아래에 아무것도 없으면 결과 없음", async () => {
+  const w = setup({ recognize: brandedCoat, products: { "브랜드A 하프코트": coatProducts["브랜드A 하프코트"] }, verdicts: { "브랜드A 하프코트": "same" } });
+  const r = await w.engine.handle(mediaReq({ text: "5만 원 이하로" }));
+  expect(texts(r)).toEqual([MSG.ack, MSG.noResults]);
+});
+
+test("같은 상품을 보여 준 뒤 '더 싼 거'에도 '살 곳을 못 찾았다'고 하지 않는다", async () => {
+  const w = setup({
+    recognize: recognition([rawItem({ brand: "브랜드A", productName: "하프코트", brandSource: "caption" })]),
+    products: { "브랜드A 하프코트": coatProducts["브랜드A 하프코트"] },
+    verdicts: { "브랜드A 하프코트": "same" },
+    followup: { intent: "refine", targetIndex: null, cheaper: true, maxPrice: null, minPrice: null, color: null, queries: null },
+  });
+  expect(texts(await w.engine.handle(mediaReq()))[1]).toBe(MSG.same);
+  const r = await w.engine.handle({ type: "text", userId: "u1", text: "더 싼 거 없어?" });
+  expect(texts(r)).toEqual([MSG.ack, MSG.noResults]);
+});
+
+test("공유와 함께 말한 색으로 찾는다", async () => {
+  const w = setup({
+    recognize: recognition([rawItem()], { color: "검정" }),
+    products: { "검정 울 하프코트": [product("k", { title: "검정 울 하프코트", price: 70000 })] },
+  });
+  const r = await w.engine.handle(mediaReq({ text: "검정으로 찾아줘" }));
+  expect(w.searches.map((s) => s.query)).toEqual(["검정 울 하프코트"]);
+  const verifyText = w.llmCalls[1].content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+  expect(verifyText).toContain("원하는 색: 검정");
+  expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)"]);
+});
+
+test("ffmpeg를 실행할 수 없으면 콘텐츠 탓을 하지 않고 오류로 알린다", async () => {
+  const w = setup({ recognize: recognition([rawItem()]), env: { FFMPEG_PATH: "/nonexistent/ffmpeg" } });
+  const video = join(w.dir, "clip.mp4");
+  writeFileSync(video, "anything");
+  const r = await w.engine.handle(mediaReq({ media: { kind: "video", path: video } }));
+  expect(texts(r)).toEqual([MSG.ack, MSG.error]);
+  expect(r.trace.error).toMatch(/ffmpeg/);
+});
+
+test("읽을 수 없는 콘텐츠의 이유를 경고에 남긴다", async () => {
+  const w = setup({});
+  const r = await w.engine.handle(mediaReq({ media: { kind: "image", data: Buffer.from("not an image") } }));
+  expect(r.trace.warnings.join("\n")).toMatch(/이미지를 읽을 수 없습니다/);
 });

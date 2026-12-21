@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -59,6 +60,27 @@ export function buildEngine(config: Config): { engine: Engine; store: Store } {
     fetchImage: fetchImageWithTimeout,
   });
   return { engine, store };
+}
+
+/**
+ * 공개 전용 서버: 이미지 검색(lens)용으로 잘라 낸 이미지만 내보낸다.
+ * 터널로 외부에 여는 것은 이 서버뿐이어야 한다. 테스트 화면, 기록, 원본 장면은 여기에 없다.
+ */
+export function createPublicApp(config: Config): Hono {
+  const app = new Hono();
+  app.get("/media/public-crops/*", async (c) => {
+    let name: string;
+    try {
+      name = decodeURIComponent(new URL(c.req.url).pathname.slice("/media/public-crops/".length));
+    } catch {
+      return c.json({ error: "잘못된 경로" }, 400);
+    }
+    if (!SAFE_SEGMENT.test(name) || name.includes("..")) return c.json({ error: "잘못된 경로" }, 400);
+    const path = join(config.dataDir, "public-crops", name);
+    if (!existsSync(path)) return c.json({ error: "없는 파일" }, 404);
+    return c.body(await readFile(path), 200, { "Content-Type": CONTENT_TYPES[extname(name).toLowerCase()] ?? "application/octet-stream" });
+  });
+  return app;
 }
 
 export function createApp(engine: Engine, store: Store, config: Config, evalDir = "eval"): Hono {
@@ -203,9 +225,19 @@ async function main() {
   await purge();
   setInterval(purge, 24 * 3600_000).unref();
 
-  serve({ fetch: createApp(engine, store, config).fetch, port: config.port }, (info) => {
+  execFile(config.ffmpegPath, ["-version"], (error) => {
+    if (error) console.warn(`ffmpeg를 실행할 수 없습니다 (FFMPEG_PATH=${config.ffmpegPath}). 영상은 처리할 수 없습니다.`);
+  });
+
+  // 테스트 화면은 기본으로 이 컴퓨터에서만 접속된다 (기록과 원본 장면이 보이므로 외부에 열지 않는다)
+  serve({ fetch: createApp(engine, store, config).fetch, port: config.port, hostname: config.host }, (info) => {
     console.log(`테스트 화면: http://localhost:${info.port}`);
   });
+  if (config.imageSearch === "lens") {
+    serve({ fetch: createPublicApp(config).fetch, port: config.publicPort, hostname: "127.0.0.1" }, (info) => {
+      console.log(`공개 전용 서버(잘라 낸 이미지만): http://localhost:${info.port}  ← 터널은 이 포트에 걸고, 그 주소를 PUBLIC_BASE_URL에 넣습니다`);
+    });
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

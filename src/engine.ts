@@ -40,6 +40,8 @@ export interface Engine {
 }
 
 class TimeoutError extends Error {}
+/** 시간 초과로 취소된 요청의 늦은 작업을 멈추기 위한 표시 */
+class CancelledError extends Error {}
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -56,8 +58,13 @@ export function createEngine(deps: EngineDeps): Engine {
       verified: [], outcome: null, costKrw: 0, error: null, models: {},
     };
     const messages: OutMessage[] = [];
-    let closed = false; // 시간 초과 뒤 늦게 끝난 작업이 메시지를 더 보내지 못하게 한다
+    let closed = false; // 끝난 요청이 메시지를 더 보내지 못하게 한다
     let target: Item | null = null;
+    // 시간 초과되면 취소한다. 늦게 끝난 단계가 기억, 기록, 비용을 건드리지 못하게 단계 사이마다 확인한다.
+    const abort = new AbortController();
+    const guard = () => {
+      if (abort.signal.aborted) throw new CancelledError("취소된 요청");
+    };
 
     const emit = async (m: OutMessage) => {
       if (closed) return;
@@ -71,12 +78,12 @@ export function createEngine(deps: EngineDeps): Engine {
     };
     const say = (text: string) => emit({ type: "text", text });
     const timed = async <T>(name: string, fn: () => Promise<T> | T): Promise<T> => {
+      guard();
       const t0 = Date.now();
-      try {
-        return await fn();
-      } finally {
-        trace.steps.push({ name, ms: Date.now() - t0 });
-      }
+      const value = await fn();
+      guard(); // 기다리는 동안 취소됐으면 결과를 버린다
+      trace.steps.push({ name, ms: Date.now() - t0 });
+      return value;
     };
     const finish = (kind: string): EngineResult => {
       closed = true;
@@ -100,7 +107,11 @@ export function createEngine(deps: EngineDeps): Engine {
       const item = state.recognition.items.find((i) => i.id === state.targetId)!;
       target = item;
       const crop = await cropBox(frames[item.frameIndex] ?? frames[0], item.box);
-      const identified: Identified | null = item.brand && item.productName ? { brand: item.brand, productName: item.productName } : null;
+      const { maxPrice, minPrice, color } = state.constraints;
+      // 가격 조건으로 걸러 낸 것을 "살 곳을 못 찾았다"고 말하지 않도록, 가격 조건이 있으면 상품 이름 안내를 하지 않는다
+      const priceLimited = maxPrice !== undefined || minPrice !== undefined;
+      const identified: Identified | null =
+        item.brand && item.productName && !priceLimited ? { brand: item.brand, productName: item.productName } : null;
 
       const gathered = await timed("gather", () =>
         gather(item, crop, state.constraints, queriesOverride, { shopping: deps.shopping, imageSearch: deps.imageSearch, verifyMax: config.verifyMax }),
@@ -110,16 +121,19 @@ export function createEngine(deps: EngineDeps): Engine {
       trace.costKrw += gathered.costKrw;
 
       if (gathered.candidates.length > 0) {
-        const checked = await timed("verify", () => verify(item, crop, gathered.candidates, llm, deps.fetchImage));
+        const checked = await timed("verify", () =>
+          verify(item, crop, gathered.candidates, llm, deps.fetchImage, { wantedColor: color, signal: abort.signal }),
+        );
         trace.warnings.push(...checked.warnings);
         trace.verified = checked.verified;
         trace.costKrw += checked.costKrw;
         if (checked.model) trace.models.verify = checked.model;
       }
 
-      let outcome: Outcome = await timed("select", () => select(trace.verified, identified));
+      let outcome: Outcome = await timed("select", () => select(trace.verified, identified, { requireColor: Boolean(color) }));
       if (outcome.kind === "found" && outcome.cards.length > 0) {
         outcome = { ...outcome, cards: await applyConverters(outcome.cards, deps.converters) };
+        guard();
       }
       trace.outcome = outcome;
 
@@ -141,22 +155,27 @@ export function createEngine(deps: EngineDeps): Engine {
               : await extractFrames(req.media.path, config.frameCount, config.ffmpegPath),
           );
         } catch (e) {
-          if (e instanceof UnreadableMediaError) return void (await say(MSG.unsupported));
+          if (e instanceof UnreadableMediaError) {
+            trace.warnings.push(e.message);
+            return void (await say(MSG.unsupported));
+          }
           throw e;
         }
-        const recognized = await timed("recognize", () => recognize({ frames, caption: req.caption, text: req.text }, llm));
+        const recognized = await timed("recognize", () => recognize({ frames, caption: req.caption, text: req.text, signal: abort.signal }, llm));
         trace.recognition = recognized.recognition;
         trace.costKrw += recognized.costKrw;
         trace.models.recognize = recognized.model;
         const { recognition } = recognized;
         if (!recognition.targetId) return void (await say(MSG.noItems));
 
+        const framePaths = await store.saveFrames(trace.requestId, frames);
+        guard();
         const state: ConversationState = {
           requestId: trace.requestId,
           recognition,
           targetId: recognition.targetId,
           constraints: recognition.constraints,
-          framePaths: await store.saveFrames(trace.requestId, frames),
+          framePaths,
           lastCardPrices: [],
           updatedAt: startedAt,
         };
@@ -171,7 +190,7 @@ export function createEngine(deps: EngineDeps): Engine {
       let queriesOverride: string[] | null = null;
 
       if (req.type === "text") {
-        const interpreted = await timed("followup", () => interpret(req.text, previous, llm));
+        const interpreted = await timed("followup", () => interpret(req.text, previous, llm, abort.signal));
         trace.costKrw += interpreted.costKrw;
         trace.models.followup = interpreted.model;
         if (interpreted.followUp.intent === "help") return void (await say(MSG.help));
@@ -189,8 +208,11 @@ export function createEngine(deps: EngineDeps): Engine {
         lastCardPrices: targetId === previous.targetId ? previous.lastCardPrices : [],
         updatedAt: startedAt,
       };
+      guard();
       store.putConversation(req.userId, state);
-      return findAndReply(state, await store.loadFrames(state.framePaths), queriesOverride);
+      const frames = await store.loadFrames(state.framePaths);
+      guard();
+      return findAndReply(state, frames, queriesOverride);
     };
 
     // 비용이 들지 않는 응답들
@@ -222,6 +244,7 @@ export function createEngine(deps: EngineDeps): Engine {
         }),
       ]);
     } catch (e) {
+      abort.abort(); // 아직 돌고 있는 작업과 AI 호출을 멈춘다
       trace.error = message(e);
       await say(MSG.error);
     } finally {

@@ -18,6 +18,8 @@ export interface RunResult {
   meta: SampleMeta;
   result: EngineResult;
   totalMs: number;
+  /** 샘플 원본이 이미지인지 영상인지 (채점 화면 표시용) */
+  mediaKind?: "image" | "video";
 }
 
 export const GradeSchema = z.object({
