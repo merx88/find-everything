@@ -1,0 +1,150 @@
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig } from "../src/config.js";
+import type { Engine } from "../src/engine.js";
+import { buildEngine, createApp } from "../src/server.js";
+import { openStore, type Store } from "../src/store/db.js";
+import type { EngineResult, Trace } from "../src/types.js";
+import { jpeg } from "./helpers/fixtures.js";
+
+const trace: Trace = {
+  requestId: "r1", steps: [], warnings: [], recognition: null, candidateCount: 0, verified: [],
+  outcome: null, costKrw: 0, error: null, models: {},
+};
+const result: EngineResult = { messages: [{ type: "text", text: "찾는 중이에요 👀" }], trace };
+
+let dir: string;
+let store: Store;
+let handle: ReturnType<typeof vi.fn>;
+let app: ReturnType<typeof createApp>;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "fe-server-"));
+  store = openStore(dir);
+  handle = vi.fn().mockResolvedValue(result);
+  const engine: Engine = { handle: handle as unknown as Engine["handle"] };
+  app = createApp(engine, store, loadConfig({ FE_DATA_DIR: dir, FE_MODEL: "vendor/default", OPENROUTER_API_KEY: "k" }));
+});
+afterEach(() => store.close());
+
+const bytes = (b: Buffer) => new Uint8Array(b);
+const form = (fields: Record<string, string | File>) => {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+  return fd;
+};
+
+test("파일이 있으면 media 요청", async () => {
+  const png = await jpeg();
+  const res = await app.request("/api/request", { method: "POST", body: form({ kind: "post", caption: "c", text: "이 코트", file: new File([bytes(png)], "a.jpg", { type: "image/jpeg" }) }) });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual(JSON.parse(JSON.stringify(result)));
+  const [req, opts] = handle.mock.calls[0];
+  expect(req).toMatchObject({ type: "media", userId: "tester", kind: "post", caption: "c", text: "이 코트", media: { kind: "image" } });
+  expect(Buffer.isBuffer(req.media.data)).toBe(true);
+  expect(req.media.data.equals(png)).toBe(true);
+  expect(opts?.llm).toBeUndefined();
+});
+
+test("kind가 없거나 이상하면 screenshot으로 본다", async () => {
+  await app.request("/api/request", { method: "POST", body: form({ kind: "weird", file: new File([bytes(await jpeg())], "a.jpg", { type: "image/jpeg" }) }) });
+  expect(handle.mock.calls[0][0].kind).toBe("screenshot");
+});
+
+test("영상 파일은 디스크에 저장해 path로 넘긴다", async () => {
+  const res = await app.request("/api/request", { method: "POST", body: form({ kind: "reel", userId: "u9", file: new File([bytes(Buffer.from("fake video"))], "../evil name.mp4", { type: "video/mp4" }) }) });
+  expect(res.status).toBe(200);
+  const req = handle.mock.calls[0][0];
+  expect(req).toMatchObject({ type: "media", userId: "u9", kind: "reel", media: { kind: "video" } });
+  expect(req.media.path.startsWith(join(dir, "uploads"))).toBe(true);
+  expect(req.media.path).not.toContain("..");
+  expect(existsSync(req.media.path)).toBe(true);
+});
+
+test("파일 없이 글만 있으면 text 요청", async () => {
+  await app.request("/api/request", { method: "POST", body: form({ text: "더 싼 거" }) });
+  expect(handle.mock.calls[0][0]).toEqual({ type: "text", userId: "tester", text: "더 싼 거" });
+});
+
+test("파일도 글도 없으면 400", async () => {
+  const res = await app.request("/api/request", { method: "POST", body: form({ caption: "c" }) });
+  expect(res.status).toBe(400);
+  expect(handle).not.toHaveBeenCalled();
+});
+
+test("model을 주면 그 모델의 llm이 opts.llm으로 넘어간다", async () => {
+  await app.request("/api/request", { method: "POST", body: form({ text: "더 싼 거", model: "vendor/other" }) });
+  const opts = handle.mock.calls[0][1];
+  expect(typeof opts.llm.call).toBe("function");
+});
+
+test("버튼", async () => {
+  const res = await app.request("/api/button", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId: "u", payload: "item:item2" }) });
+  expect(res.status).toBe(200);
+  expect(handle.mock.calls[0][0]).toEqual({ type: "button", userId: "u", payload: "item:item2" });
+});
+
+test("버튼: payload가 없으면 400", async () => {
+  const res = await app.request("/api/button", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId: "u" }) });
+  expect(res.status).toBe(400);
+});
+
+test("너무 큰 업로드는 413", async () => {
+  const res = await app.request("/api/request", { method: "POST", headers: { "Content-Length": String(101 * 1024 * 1024) }, body: form({ text: "x" }) });
+  expect(res.status).toBe(413);
+  expect(handle).not.toHaveBeenCalled();
+});
+
+test("/media는 저장된 장면과 공개용 이미지를 준다", async () => {
+  mkdirSync(join(dir, "media", "r1"), { recursive: true });
+  writeFileSync(join(dir, "media", "r1", "frame-0.jpg"), "frame");
+  mkdirSync(join(dir, "public-crops"), { recursive: true });
+  writeFileSync(join(dir, "public-crops", "a.jpg"), "crop");
+  const frame = await app.request("/media/r1/frame-0.jpg");
+  expect(frame.status).toBe(200);
+  expect(frame.headers.get("content-type")).toBe("image/jpeg");
+  expect(await frame.text()).toBe("frame");
+  expect(await (await app.request("/media/public-crops/a.jpg")).text()).toBe("crop");
+  expect((await app.request("/media/r1/missing.jpg")).status).toBe(404);
+});
+
+test("/media는 경로 탈출을 막는다", async () => {
+  expect((await app.request("/media/..%2Ffe.db")).status).toBe(400);
+  expect((await app.request("/media/r1/..%2F..%2Ffe.db")).status).toBe(400);
+  expect((await app.request("/media/public-crops/..%2F..%2Ffe.db")).status).toBe(400);
+});
+
+test("/api/records", async () => {
+  store.addRecord({ id: "a", userId: "u1", createdAt: 1, kind: "reel", text: null, targetCategory: "코트", targetScope: "in", sameFound: false, trace });
+  const res = await app.request("/api/records?limit=5");
+  expect(res.status).toBe(200);
+  expect((await res.json()).map((r: { id: string }) => r.id)).toEqual(["a"]);
+});
+
+test("/ 는 테스트 화면을 준다", async () => {
+  const res = await app.request("/");
+  expect(res.status).toBe(200);
+  expect(res.headers.get("content-type")).toContain("text/html");
+  expect(await res.text()).toContain("</html>");
+});
+
+test("엔진이 예외를 내면 500과 메시지", async () => {
+  handle.mockRejectedValueOnce(new Error("boom"));
+  const res = await app.request("/api/request", { method: "POST", body: form({ text: "x" }) });
+  expect(res.status).toBe(500);
+  expect(await res.json()).toEqual({ error: "boom" });
+});
+
+test("buildEngine: 이미지 검색 설정이 모자라면 변수 이름을 담은 오류", () => {
+  const base = { FE_DATA_DIR: dir };
+  expect(() => buildEngine(loadConfig({ ...base, FE_IMAGE_SEARCH: "vision" }))).toThrow(/GOOGLE_VISION_API_KEY/);
+  expect(() => buildEngine(loadConfig({ ...base, FE_IMAGE_SEARCH: "lens", SERPAPI_KEY: "s" }))).toThrow(/PUBLIC_BASE_URL/);
+  expect(() => buildEngine(loadConfig({ ...base, FE_IMAGE_SEARCH: "lens", PUBLIC_BASE_URL: "https://p" }))).toThrow(/SERPAPI_KEY/);
+});
+
+test("buildEngine: 키가 없어도 조립은 되고 글만 보내면 사용법 안내가 온다", async () => {
+  const built = buildEngine(loadConfig({ FE_DATA_DIR: join(dir, "built") }));
+  const r = await built.engine.handle({ type: "text", userId: "u1", text: "안녕" });
+  expect(r.messages).toHaveLength(1);
+  built.store.close();
+});
