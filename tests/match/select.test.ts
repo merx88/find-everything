@@ -175,3 +175,44 @@ test("같은 상품을 찾았으면 identified가 있어도 same", () => {
 test("빈 입력은 no_results", () => {
   expect(select([], null)).toEqual({ kind: "no_results" });
 });
+
+test("하나뿐인 대체품이 쿠팡이면 가성비 라벨", () => {
+  expect(found(select([v({ mall: "쿠팡", price: 30000 })], null)).cards.map((c) => c.label)).toEqual(["budget"]);
+});
+
+test("같은 상품이 있을 때 쿠팡 대체품은 가장 싼 대체품일 때만 남는다", () => {
+  const o = select(
+    [
+      v({ key: "s", verdict: "same", price: 200000 }),
+      v({ key: "cp", mall: "쿠팡", price: 60000, similarity: 95 }),
+      v({ key: "a", price: 40000, similarity: 60 }),
+    ],
+    null,
+  );
+  // 더 싼 대체품 2개 → 묶음 [a], [cp]: 쿠팡은 가장 싼 묶음이 아니므로 빠진다
+  expect(found(o).cards.map((c) => [c.label, c.candidate.key])).toEqual([["same", "s"], ["budget", "a"]]);
+  expect(found(o).cards.every((c) => c.candidate.mall !== "쿠팡" || c.label === "budget")).toBe(true);
+});
+
+test("쿠팡 카드는 어떤 경우에도 가성비 라벨만 받는다", () => {
+  const o = select(
+    [
+      v({ key: "s", verdict: "same", price: 200000 }),
+      v({ key: "cp", mall: "쿠팡", price: 60000, similarity: 95 }),
+      v({ key: "a", price: 50000, similarity: 60 }),
+      v({ key: "b", price: 70000, similarity: 50, mall: "쿠팡" }),
+    ],
+    null,
+  );
+  for (const c of found(o).cards) if (c.candidate.mall === "쿠팡") expect(c.label).toBe("budget");
+});
+
+test("색을 요구하면 그 색의 대체품만 쓴다", () => {
+  const o = select([v({ key: "black", price: 50000, sameColor: true }), v({ key: "beige", price: 30000, sameColor: false, similarity: 99 })], null, { requireColor: true });
+  expect(found(o).cards.map((c) => c.candidate.key)).toEqual(["black"]);
+});
+
+test("요구한 색의 대체품이 하나도 없으면 다른 색이라도 보여 준다", () => {
+  const o = select([v({ key: "beige", price: 30000, sameColor: false })], null, { requireColor: true });
+  expect(found(o).cards.map((c) => c.candidate.key)).toEqual(["beige"]);
+});

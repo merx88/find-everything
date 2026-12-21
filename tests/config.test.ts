@@ -16,6 +16,9 @@ test("기본값", () => {
   expect(c.krwPerUsd).toBe(1400);
   expect(c.lensCostKrw).toBe(20);
   expect(c.ffmpegPath).toBe("ffmpeg");
+  expect(c.host).toBe("127.0.0.1");
+  expect(c.publicPort).toBe(3001);
+  expect(c.maxTokens).toBe(8000);
 });
 
 test("환경 변수로 덮어쓰기", () => {

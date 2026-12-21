@@ -28,6 +28,14 @@ export function thumbnail(data: Buffer): Promise<Buffer> {
   return toJpeg(data, 512);
 }
 
+/** 장면과 겹치는 넓이가 있는 올바른 영역인가 */
+export function isValidBox(box: Box): boolean {
+  if (![box.x, box.y, box.w, box.h].every(Number.isFinite)) return false;
+  const width = Math.min(1, box.x + box.w) - Math.max(0, box.x);
+  const height = Math.min(1, box.y + box.h) - Math.max(0, box.y);
+  return width > 0 && height > 0;
+}
+
 /** 좌표를 0~1로 맞춘다. 넓이가 0이거나 숫자가 아니면 장면 전체 */
 export function clampBox(box: Box): Box {
   if (![box.x, box.y, box.w, box.h].every(Number.isFinite)) return { ...FULL };

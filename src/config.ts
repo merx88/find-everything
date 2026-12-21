@@ -19,7 +19,13 @@ export interface Config {
   frameCount: number;
   timeoutMs: number;
   dataDir: string;
+  /** 테스트 화면 서버가 붙는 주소. 기본은 이 컴퓨터에서만 접속 가능 */
+  host: string;
   port: number;
+  /** 이미지 검색용으로 잘라 낸 이미지만 내보내는 공개 전용 포트 */
+  publicPort: number;
+  /** AI 응답 최대 토큰 (추론 토큰 포함) */
+  maxTokens: number;
   krwPerUsd: number;
   lensCostKrw: number;
   ffmpegPath: string;
@@ -70,7 +76,10 @@ export function loadConfig(env: Env): Config {
     frameCount: num("FE_FRAME_COUNT", 4, 1),
     timeoutMs: num("FE_TIMEOUT_MS", 30000, 1),
     dataDir: str("FE_DATA_DIR") ?? "./data",
+    host: str("FE_HOST") ?? "127.0.0.1",
     port: num("PORT", 3000, 1),
+    publicPort: num("FE_PUBLIC_PORT", 3001, 1),
+    maxTokens: num("FE_MAX_TOKENS", 8000, 1),
     krwPerUsd: num("FE_KRW_PER_USD", 1400, 0),
     lensCostKrw: num("FE_LENS_COST_KRW", 20, 0),
     ffmpegPath: str("FFMPEG_PATH") ?? "ffmpeg",

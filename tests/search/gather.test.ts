@@ -161,3 +161,25 @@ test("queriesOverride가 있으면 target.queries 대신 쓴다", async () => {
   await gather(item({ queries: ["원래 검색어"] }), crop, {}, ["검정 울 하프코트"], deps(s));
   expect(s.queries).toEqual(["검정 울 하프코트"]);
 });
+
+test("영역이 불확실한 품목은 이미지 검색에 보내지 않는다", async () => {
+  const img = imageSearch([{ pageUrl: "https://p/1", pageTitle: "코트", imageUrl: null, price: null, source: null }]);
+  const r = await gather(item({ queries: ["q"], boxUncertain: true }), crop, {}, null, deps(shop({ q: [product("1")] }), img));
+  expect(img.calls).toBe(0);
+  expect(r.costKrw).toBe(0);
+  expect(r.candidates).toHaveLength(1);
+  expect(r.warnings).toEqual([expect.stringMatching(/이미지 검색을 건너/)]);
+});
+
+test("색 조건이 있으면 검색어의 색을 바꾼다", async () => {
+  const s = shop({});
+  const target = item({ color: "베이지", brand: "A", productName: "하프코트", queries: ["베이지 울 하프코트", "울 하프코트"] });
+  await gather(target, crop, { color: "검정" }, null, deps(s));
+  expect(s.queries.sort()).toEqual(["A 하프코트", "A 하프코트 검정", "검정 울 하프코트"].sort());
+});
+
+test("색 조건이 있어도 queriesOverride가 있으면 그것을 쓴다", async () => {
+  const s = shop({});
+  await gather(item({ queries: ["베이지 코트"] }), crop, { color: "검정" }, ["블랙 울 코트"], deps(s));
+  expect(s.queries).toEqual(["블랙 울 코트"]);
+});

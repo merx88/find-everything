@@ -35,6 +35,7 @@ export async function interpret(
   text: string,
   state: ConversationState,
   llm: Llm,
+  signal?: AbortSignal,
 ): Promise<{ followUp: FollowUp; costKrw: number; model: string }> {
   const items = state.recognition.items;
   const current = items.find((i) => i.id === state.targetId);
@@ -56,7 +57,7 @@ export async function interpret(
     ],
     schema: FollowUpOutput,
     schemaName: "follow_up",
-    maxTokens: 1000,
+    signal,
   });
 
   const done = (followUp: FollowUp) => ({ followUp, costKrw, model });

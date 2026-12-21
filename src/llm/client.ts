@@ -12,7 +12,10 @@ export interface LlmCall<T> {
   content: LlmContent[];
   schema: z.ZodType<T>;
   schemaName: string;
+  /** 없으면 config.maxTokens */
   maxTokens?: number;
+  /** 요청이 취소되면 진행 중인 호출을 끊는다 */
+  signal?: AbortSignal;
 }
 
 export interface LlmResult<T> {
@@ -76,7 +79,7 @@ export function createLlm(config: Config, override?: ModelOverride, fetchFn: typ
       const jsonSchema = z.toJSONSchema(req.schema);
       const body: Record<string, unknown> = {
         model,
-        max_tokens: req.maxTokens ?? 4000,
+        max_tokens: req.maxTokens ?? config.maxTokens,
         messages: [
           {
             role: "system",
@@ -101,6 +104,7 @@ export function createLlm(config: Config, override?: ModelOverride, fetchFn: typ
           method: "POST",
           headers: { Authorization: `Bearer ${config.openRouterApiKey}`, "Content-Type": "application/json" },
           body: JSON.stringify(payload),
+          signal: req.signal,
         });
 
       const started = Date.now();
@@ -117,12 +121,29 @@ export function createLlm(config: Config, override?: ModelOverride, fetchFn: typ
 
       const json = (await res.json().catch(() => null)) as {
         model?: unknown;
-        choices?: { message?: { content?: unknown } }[];
+        error?: { code?: unknown; message?: unknown };
+        choices?: { finish_reason?: unknown; message?: { content?: unknown } }[];
         usage?: { cost?: unknown };
       } | null;
-      const content = json?.choices?.[0]?.message?.content;
-      if (typeof content !== "string" || content.trim() === "") throw new LlmOutputError("AI 응답이 비어 있습니다");
-      const parsed = req.schema.safeParse(extractJson(content));
+      // OpenRouter는 공급자 오류를 200 응답의 error에 담아 보내기도 한다
+      if (json?.error) {
+        const status = Number(json.error.code);
+        throw new LlmApiError(Number.isFinite(status) && status > 0 ? status : 502, `AI 호출 실패 (${model}): ${String(json.error.message ?? "알 수 없는 오류").slice(0, 300)}`);
+      }
+      const choice = json?.choices?.[0];
+      const content = choice?.message?.content;
+      const maxTokens = body.max_tokens as number;
+      const truncated = new LlmOutputError(`AI 응답이 길이 제한(${maxTokens} 토큰)에 걸려 잘렸습니다. FE_MAX_TOKENS를 늘려 주세요.`);
+      if (typeof content !== "string" || content.trim() === "") {
+        throw choice?.finish_reason === "length" ? truncated : new LlmOutputError("AI 응답이 비어 있습니다");
+      }
+      let extracted: unknown;
+      try {
+        extracted = extractJson(content);
+      } catch (e) {
+        throw choice?.finish_reason === "length" ? truncated : e;
+      }
+      const parsed = req.schema.safeParse(extracted);
       if (!parsed.success) throw new LlmOutputError(`AI 응답이 형식에 맞지 않습니다: ${parsed.error.message.slice(0, 300)}`);
 
       const cost = json?.usage?.cost;

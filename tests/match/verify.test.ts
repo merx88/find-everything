@@ -99,3 +99,26 @@ test("llm에는 원본 품목, 후보 번호와 제목, 줄인 사진이 순서�
   expect(images[1].jpeg.length).toBeLessThan(photo.length); // 512px로 줄였다
   expect(calls[0].system).toMatch(/누구인지/);
 });
+
+test("브랜드가 다른 후보의 same은 similar로 내린다", async () => {
+  const other = candidate({ key: "o", title: "다른 브랜드 코트", brand: "브랜드B", evidence: ["brand_clue"] });
+  const mine = candidate({ key: "m", title: "브랜드A 코트", brand: "브랜드 A", evidence: ["brand_clue"] });
+  const unknown = candidate({ key: "u", title: "코트", brand: null, evidence: ["brand_clue"] });
+  const { llm } = fakeLlm({ verify: { results: [result(1, "same"), result(2, "same"), result(3, "same")] } });
+  const { verified } = await verify(item({ brand: "브랜드A" }), crop, [other, mine, unknown], llm, okFetch);
+  expect(verified.map((v) => [v.key, v.verdict])).toEqual([["o", "similar"], ["m", "same"], ["u", "same"]]);
+});
+
+test("원하는 색이 있으면 llm에 알린다", async () => {
+  const { llm, calls } = fakeLlm({ verify: { results: [] } });
+  await verify(item({ color: "베이지" }), crop, [c1], llm, okFetch, { wantedColor: "검정" });
+  const text = calls[0].content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
+  expect(text).toContain("원하는 색: 검정");
+});
+
+test("signal을 llm에 넘긴다", async () => {
+  const { llm, calls } = fakeLlm({ verify: { results: [] } });
+  const controller = new AbortController();
+  await verify(item(), crop, [c1], llm, okFetch, { signal: controller.signal });
+  expect(calls[0].signal).toBe(controller.signal);
+});

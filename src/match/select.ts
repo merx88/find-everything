@@ -42,11 +42,17 @@ const TIER_LABELS: Record<number, CardLabel[]> = {
   3: ["budget", "mid", "premium"],
 };
 
+export interface SelectOptions {
+  /** 사용자가 색을 지정했다. 그 색의 대체품이 있으면 그것만 쓴다 */
+  requireColor?: boolean;
+}
+
 /** 검증된 후보에서 같은 상품 하나와 가격대별 대체품을 고른다 */
-export function select(verified: Verified[], identified: Identified | null): Outcome {
+export function select(verified: Verified[], identified: Identified | null, opts: SelectOptions = {}): Outcome {
   const sames = verified.filter((v) => v.verdict === "same");
   // 다른 판매처의 같은 상품은 카드로 쓰지 않으므로 대체품은 similar에서만 고른다
-  const similar = verified.filter((v) => v.verdict === "similar");
+  let similar = verified.filter((v) => v.verdict === "similar");
+  if (opts.requireColor && similar.some((v) => v.sameColor)) similar = similar.filter((v) => v.sameColor);
   const same = pickSame(sames);
 
   if (!same) {
@@ -54,7 +60,8 @@ export function select(verified: Verified[], identified: Identified | null): Out
     if (picks.length === 0) {
       return identified ? { kind: "found", header: "identified_unavailable", cards: [], identified } : { kind: "no_results" };
     }
-    const labels = TIER_LABELS[picks.length];
+    // 쿠팡은 가성비 칸에서만 보여 준다: 하나뿐인 대체품이 쿠팡이면 [중간]이 아니라 [가성비]다
+    const labels: CardLabel[] = picks.length === 1 && isCoupang(picks[0].mall) ? ["budget"] : TIER_LABELS[picks.length];
     return {
       kind: "found",
       header: identified ? "identified_unavailable" : "similar_only",
@@ -64,10 +71,16 @@ export function select(verified: Verified[], identified: Identified | null): Out
   }
 
   // 같은 상품이 있으면 나머지 칸은 그보다 싼 대체품 위주로 채운다
-  const picks = pickTiers(similar.filter((v) => v.price < same.price), 2);
+  let picks = pickTiers(similar.filter((v) => v.price < same.price), 2);
   const rest = similar.filter((v) => !picks.includes(v) && !isCoupang(v.mall)).sort(better);
-  while (picks.length < 2 && rest.length > 0) picks.push(rest.shift()!);
-  picks.sort(byPrice);
+  for (;;) {
+    while (picks.length < 2 && rest.length > 0) picks.push(rest.shift()!);
+    picks.sort(byPrice);
+    // 쿠팡 대체품은 가장 싼 대체품이고 같은 상품보다 쌀 때만 남긴다 (가성비 칸에서만)
+    const kept = picks.filter((v, i) => !isCoupang(v.mall) || (i === 0 && v.price < same.price));
+    if (kept.length === picks.length) break;
+    picks = kept;
+  }
 
   let cheaperSeen = 0;
   const alternatives: Card[] = picks.map((candidate) => {

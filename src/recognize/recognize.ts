@@ -1,12 +1,13 @@
 import { z } from "zod";
 import type { Llm, LlmContent } from "../llm/client.js";
-import { clampBox } from "../media/image.js";
+import { clampBox, isValidBox } from "../media/image.js";
 import type { Constraints, Item, Recognition } from "../types.js";
 
 export interface RecognizeInput {
   frames: Buffer[];
   caption?: string;
   text?: string;
+  signal?: AbortSignal;
 }
 
 const RawItem = z.object({
@@ -48,6 +49,7 @@ const SYSTEM = `너는 인스타그램 릴스나 게시물의 장면에서 사�
 - frameIndex: 그 물건이 가장 잘 보이는 장면의 번호. box: 그 장면에서 물건이 차지하는 영역(왼쪽 위 x, y와 너비 w, 높이 h, 모두 0~1 비율).
 - queries: 한국 쇼핑몰에서 이 물건이나 비슷한 물건을 찾을 한국어 검색어 1~3개. 구체적인 것부터. 예: "베이지 울 더블 하프코트", "베이지 하프코트".
 - 사용자 글이 특정 물건을 가리키면 userTargetIndex에 그 물건의 items 순번(0부터)을 넣는다. 가리키는 물건이 없으면 null.
+- 사용자가 원하는 색을 말했으면 queries는 그 색으로 쓴다.
 - 사용자 글에 가격 조건이 있으면 maxPrice, minPrice에 원 단위 숫자로 넣는다("5만 원 이하" → maxPrice 50000). 원하는 색을 말했으면 color에 넣는다. 없으면 null.`;
 
 /** 대상 품목을 고른다: 지목한 품목 → 범위 안에서 가장 눈에 띄는 품목 → 전체에서 가장 눈에 띄는 품목 */
@@ -81,6 +83,7 @@ export async function recognize(
     content,
     schema: RecognitionOutput,
     schemaName: "recognition",
+    signal: input.signal,
   });
 
   const items: Item[] = data.items.map((raw, i) => {
@@ -93,6 +96,7 @@ export async function recognize(
       productName: blankToNull(raw.productName),
       frameIndex: Number.isInteger(raw.frameIndex) && raw.frameIndex >= 0 && raw.frameIndex < input.frames.length ? raw.frameIndex : 0,
       box: clampBox(raw.box),
+      ...(isValidBox(raw.box) ? {} : { boxUncertain: true }),
       queries: queries.length > 0 ? queries : [`${raw.color} ${raw.category}`.trim()],
     };
   });

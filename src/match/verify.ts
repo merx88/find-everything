@@ -40,12 +40,28 @@ const SYSTEM = `너는 쇼핑 상품 사진이 원본 사진 속 물건과 같�
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+export interface VerifyOptions {
+  /** 사용자가 원하는 색. 있으면 sameColor는 이 색과 같은지를 뜻한다 */
+  wantedColor?: string;
+  signal?: AbortSignal;
+}
+
+const normBrand = (s: string) => s.toLowerCase().replace(/\s+/g, "");
+/** 둘 다 브랜드가 있는데 서로 다른가 */
+function brandMismatch(targetBrand: string | null, candidateBrand: string | null): boolean {
+  if (!targetBrand || !candidateBrand) return false;
+  const a = normBrand(targetBrand);
+  const b = normBrand(candidateBrand);
+  return !a.includes(b) && !b.includes(a);
+}
+
 export async function verify(
   target: Item,
   crop: Buffer,
   candidates: Candidate[],
   llm: Llm,
   fetchImage: ImageFetcher,
+  opts: VerifyOptions = {},
 ): Promise<{ verified: Verified[]; warnings: string[]; costKrw: number; model: string | null }> {
   const warnings: string[] = [];
 
@@ -59,14 +75,19 @@ export async function verify(
   if (usable.length === 0) return { verified: [], warnings, costKrw: 0, model: null };
 
   const content: LlmContent[] = [
-    { type: "text", text: `원본 물건: ${[target.color, target.material, target.category].filter(Boolean).join(" ")}` },
+    {
+      type: "text",
+      text:
+        `원본 물건: ${[target.color, target.material, target.category].filter(Boolean).join(" ")}` +
+        (opts.wantedColor ? `\n원하는 색: ${opts.wantedColor} (sameColor는 후보가 이 색인지로 판단한다)` : ""),
+    },
     { type: "image", jpeg: crop },
   ];
   usable.forEach(({ candidate, photo }, i) => {
     content.push({ type: "text", text: `후보 ${i + 1}: ${candidate.title} / ${candidate.brand ?? "브랜드 없음"}` }, { type: "image", jpeg: photo });
   });
 
-  const { data, costKrw, model } = await llm.call({ step: "verify", system: SYSTEM, content, schema: VerifyOutput, schemaName: "verification" });
+  const { data, costKrw, model } = await llm.call({ step: "verify", system: SYSTEM, content, schema: VerifyOutput, schemaName: "verification", signal: opts.signal });
   const byIndex = new Map(data.results.map((r) => [r.index, r]));
 
   const verified: Verified[] = usable.map(({ candidate }, i) => {
@@ -74,9 +95,11 @@ export async function verify(
     if (!r) return { ...candidate, verdict: "unrelated", sameColor: false, similarity: 0 };
     // "같은 상품"은 브랜드 단서나 이미지 검색 결과가 뒷받침할 때만 인정한다
     const supported = candidate.evidence.includes("brand_clue") || candidate.evidence.includes("image_match");
+    // 브랜드가 서로 다르면 같은 상품일 수 없다
+    const sameAllowed = supported && !brandMismatch(target.brand, candidate.brand);
     return {
       ...candidate,
-      verdict: r.verdict === "same" && !supported ? "similar" : r.verdict,
+      verdict: r.verdict === "same" && !sameAllowed ? "similar" : r.verdict,
       sameColor: r.sameColor,
       similarity: Math.min(100, Math.max(0, r.similarity)),
     };

@@ -33,6 +33,10 @@ test("없는 파일은 UnreadableMediaError", async () => {
   await expect(extractFrames(join(dir, "missing.mp4"), 4, "ffmpeg")).rejects.toThrow(UnreadableMediaError);
 });
 
-test("ffmpeg가 없으면 UnreadableMediaError", async () => {
-  await expect(extractFrames(video, 4, "/nonexistent/ffmpeg")).rejects.toThrow(UnreadableMediaError);
+test("ffmpeg를 실행할 수 없으면 콘텐츠 문제가 아니라 설정 오류로 알린다", async () => {
+  const err = await extractFrames(video, 4, "/nonexistent/ffmpeg").catch((e) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect(err).not.toBeInstanceOf(UnreadableMediaError);
+  expect(err.message).toMatch(/ffmpeg/);
+  expect(err.message).toContain("FFMPEG_PATH");
 });

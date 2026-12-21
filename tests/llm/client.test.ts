@@ -45,7 +45,7 @@ test("구조화 출력, 비용, 모델을 돌려준다", async () => {
   expect(init.method).toBe("POST");
   expect(init.headers.Authorization).toBe("Bearer k");
   expect(body.model).toBe("vendor/model-a");
-  expect(body.max_tokens).toBe(4000);
+  expect(body.max_tokens).toBe(8000);
   expect(body.response_format.type).toBe("json_schema");
   expect(body.response_format.json_schema).toMatchObject({ name: "test", strict: true });
   expect(body.response_format.json_schema.schema).toMatchObject({
@@ -145,4 +145,40 @@ test("키가 없으면 오류", async () => {
   const f = vi.fn();
   await expect(createLlm(loadConfig({ FE_MODEL: "a" }), undefined, f).call(call)).rejects.toThrow(/OPENROUTER_API_KEY/);
   expect(f).not.toHaveBeenCalled();
+});
+
+test("FE_MAX_TOKENS와 요청별 maxTokens", async () => {
+  const f = vi.fn().mockImplementation(async () => ok('{"n":1}'));
+  await createLlm(cfg({ FE_MAX_TOKENS: "12000" }), undefined, f).call(call);
+  expect(bodyOf(f, 0).max_tokens).toBe(12000);
+  await createLlm(cfg(), undefined, f).call({ ...call, maxTokens: 1000 });
+  expect(bodyOf(f, 1).max_tokens).toBe(1000);
+});
+
+test("signal을 fetch에 넘긴다", async () => {
+  const f = vi.fn().mockResolvedValue(ok('{"n":1}'));
+  const controller = new AbortController();
+  await createLlm(cfg(), undefined, f).call({ ...call, signal: controller.signal });
+  expect(f.mock.calls[0][1].signal).toBe(controller.signal);
+});
+
+test("200 응답에 error가 담겨 오면 그 메시지로 LlmApiError", async () => {
+  const f = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 402, message: "Insufficient credits" } })));
+  const err = await createLlm(cfg(), undefined, f).call(call).catch((e) => e);
+  expect(err).toBeInstanceOf(LlmApiError);
+  expect(err.status).toBe(402);
+  expect(err.message).toContain("Insufficient credits");
+});
+
+test("출력이 잘렸으면 FE_MAX_TOKENS를 알려 주는 LlmOutputError", async () => {
+  const f = vi.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: "length", message: { content: '{"n":' } }] })));
+  const err = await createLlm(cfg(), undefined, f).call(call).catch((e) => e);
+  expect(err).toBeInstanceOf(LlmOutputError);
+  expect(err.message).toMatch(/잘렸/);
+  expect(err.message).toContain("FE_MAX_TOKENS");
+});
+
+test("추론에 토큰을 다 써 내용이 비어도 잘림으로 알려 준다", async () => {
+  const f = vi.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: "length", message: { content: "" } }] })));
+  await expect(createLlm(cfg(), undefined, f).call(call)).rejects.toThrow(/FE_MAX_TOKENS/);
 });

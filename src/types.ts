@@ -26,6 +26,8 @@ export interface Item {
   prominence: number;
   frameIndex: number;
   box: Box;
+  /** AI가 준 영역이 잘못돼 장면 전체로 바꿨다. 이런 품목은 이미지 검색에 보내지 않는다 */
+  boxUncertain?: boolean;
   /** 쇼핑 검색어 1~3개 */
   queries: string[];
 }

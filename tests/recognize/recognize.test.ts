@@ -130,3 +130,18 @@ test("llm에 장면 수만큼 이미지와 캡션, 사용자 글이 들어간다
   expect(text).toContain("이 코트 찾아줘");
   expect(call.system).toMatch(/누구인지/);
 });
+
+test("영역이 잘못돼 장면 전체로 바꾼 품목은 boxUncertain으로 표시한다", async () => {
+  const { llm } = fakeLlm({
+    recognize: {
+      items: [
+        rawItem({ box: { x: 0.5, y: 0.5, w: 0, h: 0.3 } }),
+        rawItem({ box: { x: 0, y: 0, w: 1, h: 1 } }),
+        rawItem({ box: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 } }),
+      ],
+      userTargetIndex: null, maxPrice: null, minPrice: null, color: null,
+    },
+  });
+  const r = await recognize({ frames: [await jpeg()] }, llm);
+  expect(r.recognition.items.map((i) => i.boxUncertain === true)).toEqual([true, false, false]);
+});

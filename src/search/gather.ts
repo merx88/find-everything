@@ -40,11 +40,26 @@ export async function gather(
     });
   };
 
-  const brandQuery = target.brand ? `${target.brand} ${target.productName ?? target.category}`.trim() : null;
-  const keywordQueries = [...new Set((queriesOverride ?? target.queries).map((q) => q.trim()).filter(Boolean))];
+  const wantedColor = constraints.color?.trim() || null;
+  /** 검색어의 색을 사용자가 원하는 색으로 바꾼다 */
+  const recolor = (q: string): string => {
+    if (!wantedColor || q.includes(wantedColor)) return q;
+    return target.color && q.includes(target.color) ? q.replace(target.color, wantedColor) : `${wantedColor} ${q}`;
+  };
+  const unique = (list: string[]) => [...new Set(list.map((q) => q.trim()).filter(Boolean))];
+
+  const brandBase = target.brand ? `${target.brand} ${target.productName ?? target.category}`.trim() : null;
+  // 원하는 색이 있으면 그 색의 같은 상품도 찾는다
+  const brandQueries = brandBase ? unique([brandBase, ...(wantedColor ? [`${brandBase} ${wantedColor}`] : [])]) : [];
+  const keywordQueries = unique(queriesOverride ?? target.queries.map(recolor));
 
   const imageTrack = async (): Promise<{ matches: ImageMatch[]; products: Product[]; cost: number }> => {
     if (!deps.imageSearch) return { matches: [], products: [], cost: 0 };
+    if (target.boxUncertain) {
+      // 영역을 믿을 수 없으면 장면 전체(사람 얼굴 포함)가 외부로 나갈 수 있다
+      warnings.push("품목 영역이 불확실해 이미지 검색을 건너뜁니다");
+      return { matches: [], products: [], cost: 0 };
+    }
     let matches: ImageMatch[];
     try {
       matches = await deps.imageSearch.search(crop);
@@ -65,7 +80,7 @@ export async function gather(
   };
 
   const [brandProducts, keywordLists, image] = await Promise.all([
-    brandQuery ? searchAll(brandQuery, 20) : Promise.resolve([] as Product[]),
+    Promise.all(brandQueries.map((q) => searchAll(q, 20))).then((lists) => lists.flat()),
     Promise.all(keywordQueries.map((q) => searchAll(q, 20))),
     imageTrack(),
   ]);

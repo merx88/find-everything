@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
 import { normalizeImage, UnreadableMediaError } from "./image.js";
 
+/** ffmpeg 자체를 실행할 수 없다 (설치되지 않았거나 경로가 틀림). 콘텐츠 문제가 아니다 */
+export class FfmpegUnavailableError extends Error {}
+
 interface Ran {
   stdout: Buffer;
   stderr: string;
@@ -10,8 +13,12 @@ interface Ran {
 function run(bin: string, args: string[]): Promise<Ran> {
   return new Promise((resolve, reject) => {
     execFile(bin, args, { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, timeout: 20_000 }, (error, stdout, stderr) => {
-      // 실행 파일 자체를 못 띄운 경우(ENOENT 등)만 거부한다. ffmpeg의 0이 아닌 종료 코드는 호출한 쪽이 판단한다.
-      if (error && typeof (error as NodeJS.ErrnoException).code === "string") return reject(error);
+      // 실행 파일 자체를 못 띄운 경우는 설정 오류다. ffmpeg의 0이 아닌 종료 코드는 호출한 쪽이 판단한다.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT" || code === "EACCES") {
+        return reject(new FfmpegUnavailableError(`ffmpeg를 실행할 수 없습니다 (FFMPEG_PATH=${bin}). ffmpeg를 설치하거나 FFMPEG_PATH를 고쳐 주세요.`));
+      }
+      if (error && typeof code === "string") return reject(error);
       resolve({ stdout, stderr: stderr.toString("utf8"), failed: Boolean(error) });
     });
   });
@@ -44,7 +51,7 @@ export async function extractFrames(videoPath: string, count: number, ffmpegPath
     );
     return frames;
   } catch (e) {
-    if (e instanceof UnreadableMediaError) throw e;
+    if (e instanceof UnreadableMediaError || e instanceof FfmpegUnavailableError) throw e;
     throw new UnreadableMediaError(`영상을 읽을 수 없습니다: ${(e as Error).message}`);
   }
 }
