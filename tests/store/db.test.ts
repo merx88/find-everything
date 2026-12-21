@@ -144,3 +144,9 @@ test("purgeMedia는 uploads와 public-crops의 오래된 파일도 지운다", a
 test("purgeMedia는 폴더가 없어도 0을 돌려준다", async () => {
   expect(await store.purgeMedia(T)).toBe(0);
 });
+
+test("같은 시각의 기록은 나중에 넣은 것이 먼저 나온다", () => {
+  store.addRecord(record("a", T));
+  store.addRecord(record("b", T));
+  expect(store.listRecords(2).map((r) => r.id)).toEqual(["b", "a"]);
+});

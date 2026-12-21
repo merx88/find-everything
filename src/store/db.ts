@@ -137,7 +137,7 @@ export function openStore(dataDir: string): Store {
     },
 
     listRecords(limit) {
-      const rows = db.prepare("SELECT * FROM requests ORDER BY created_at DESC LIMIT ?").all(limit) as unknown as RequestRow[];
+      const rows = db.prepare("SELECT * FROM requests ORDER BY created_at DESC, rowid DESC LIMIT ?").all(limit) as unknown as RequestRow[];
       return rows.map((row) => ({
         id: row.id,
         userId: row.user_id,
