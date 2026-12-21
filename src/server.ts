@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { loadConfig, type Config } from "./config.js";
 import { createEngine, type Engine, type HandleOptions } from "./engine.js";
+import { GradeSchema, summarize, type Grade, type RunResult } from "./eval/summary.js";
 import { createLlm } from "./llm/client.js";
 import { fetchImageWithTimeout } from "./match/verify.js";
 import { createLensProvider, createVisionProvider } from "./search/imageSearch.js";
@@ -60,7 +61,7 @@ export function buildEngine(config: Config): { engine: Engine; store: Store } {
   return { engine, store };
 }
 
-export function createApp(engine: Engine, store: Store, config: Config): Hono {
+export function createApp(engine: Engine, store: Store, config: Config, evalDir = "eval"): Hono {
   const app = new Hono();
 
   const optionsFor = (model: string | undefined): HandleOptions => (model ? { llm: createLlm(config, { model }) } : {});
@@ -127,7 +128,61 @@ export function createApp(engine: Engine, store: Store, config: Config): Hono {
     return c.body(await readFile(path), 200, { "Content-Type": CONTENT_TYPES[extname(name).toLowerCase()] ?? "application/octet-stream" });
   });
 
+  // ---- 평가 ----
+  const SAFE_NAME = /^[A-Za-z0-9_-]+$/;
+  const readJson = async <T>(path: string, fallback: T): Promise<T> => {
+    try {
+      return JSON.parse(await readFile(path, "utf8")) as T;
+    } catch {
+      return fallback;
+    }
+  };
+  const loadRun = async (run: string) => {
+    const dir = join(evalDir, "runs", run);
+    if (!existsSync(join(dir, "results.json"))) return null;
+    const results = await readJson<RunResult[]>(join(dir, "results.json"), []);
+    const grades = await readJson<Record<string, Grade>>(join(dir, "grades.json"), {});
+    const info = await readJson<Record<string, unknown> | null>(join(dir, "run.json"), null);
+    return { run, info, results, grades, summary: summarize(results, grades) };
+  };
+
+  app.get("/api/eval/runs", async (c) => {
+    const entries = await readdir(join(evalDir, "runs"), { withFileTypes: true }).catch(() => []);
+    const runs = entries.filter((e) => e.isDirectory() && SAFE_NAME.test(e.name)).map((e) => e.name).sort().reverse();
+    return c.json(await Promise.all(runs.map(async (run) => ({ run, info: await readJson<unknown>(join(evalDir, "runs", run, "run.json"), null) }))));
+  });
+
+  app.get("/api/eval/runs/:run", async (c) => {
+    const run = c.req.param("run");
+    if (!SAFE_NAME.test(run)) return c.json({ error: "잘못된 이름" }, 400);
+    const loaded = await loadRun(run);
+    return loaded ? c.json(loaded) : c.json({ error: "없는 실행" }, 404);
+  });
+
+  app.put("/api/eval/runs/:run/grades/:sampleId", async (c) => {
+    const { run, sampleId } = c.req.param();
+    if (!SAFE_NAME.test(run) || !SAFE_NAME.test(sampleId)) return c.json({ error: "잘못된 이름" }, 400);
+    const loaded = await loadRun(run);
+    if (!loaded) return c.json({ error: "없는 실행" }, 404);
+    const grade = GradeSchema.safeParse(await c.req.json().catch(() => null));
+    if (!grade.success) return c.json({ error: "채점 형식이 잘못되었습니다" }, 400);
+    const grades = { ...loaded.grades, [sampleId]: grade.data };
+    await writeFile(join(evalDir, "runs", run, "grades.json"), JSON.stringify(grades, null, 2));
+    return c.json({ grades, summary: summarize(loaded.results, grades) });
+  });
+
+  app.get("/api/eval/samples/:sampleId/media", async (c) => {
+    const sampleId = c.req.param("sampleId");
+    if (!SAFE_NAME.test(sampleId)) return c.json({ error: "잘못된 이름" }, 400);
+    const dir = join(evalDir, "samples", sampleId);
+    const names = await readdir(dir).catch(() => [] as string[]);
+    const name = names.find((n) => /^media\.(jpe?g|png|webp|mp4|mov|webm)$/i.test(n));
+    if (!name) return c.json({ error: "없는 샘플" }, 404);
+    return c.body(await readFile(join(dir, name)), 200, { "Content-Type": CONTENT_TYPES[extname(name).toLowerCase()] ?? "application/octet-stream" });
+  });
+
   app.get("/", async (c) => c.html(await readFile(join(PUBLIC_DIR, "index.html"), "utf8")));
+  app.get("/eval.html", async (c) => c.html(await readFile(join(PUBLIC_DIR, "eval.html"), "utf8")));
 
   return app;
 }

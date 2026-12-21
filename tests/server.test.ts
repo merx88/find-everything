@@ -148,3 +148,78 @@ test("buildEngine: 키가 없어도 조립은 되고 글만 보내면 사용법 
   expect(r.messages).toHaveLength(1);
   built.store.close();
 });
+
+describe("평가 API", () => {
+  let evalDir: string;
+  let evalApp: ReturnType<typeof createApp>;
+  const runResult = (sampleId: string, header: "same" | null) => ({
+    sampleId,
+    meta: { kind: "post", hasBrandClue: true },
+    result: { messages: [], trace: { ...trace, outcome: header ? { kind: "found", header, cards: [], identified: null } : { kind: "no_results" } } },
+    totalMs: 1000,
+  });
+  beforeEach(() => {
+    evalDir = join(dir, "eval");
+    mkdirSync(join(evalDir, "runs", "20261221-120000-vision"), { recursive: true });
+    mkdirSync(join(evalDir, "runs", "20261221-130000-lens"), { recursive: true });
+    writeFileSync(join(evalDir, "runs", "20261221-120000-vision", "results.json"), JSON.stringify([runResult("s1", "same"), runResult("s2", null)]));
+    writeFileSync(join(evalDir, "runs", "20261221-120000-vision", "run.json"), JSON.stringify({ label: "vision", model: "vendor/a" }));
+    writeFileSync(join(evalDir, "runs", "20261221-130000-lens", "results.json"), "[]");
+    mkdirSync(join(evalDir, "samples", "s1"), { recursive: true });
+    writeFileSync(join(evalDir, "samples", "s1", "media.jpg"), "sample-bytes");
+    const engine: Engine = { handle: handle as unknown as Engine["handle"] };
+    evalApp = createApp(engine, store, loadConfig({ FE_DATA_DIR: dir }), evalDir);
+  });
+  const put = (run: string, sample: string, body: unknown) =>
+    evalApp.request(`/api/eval/runs/${run}/grades/${sample}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+  test("실행 목록은 최신순", async () => {
+    const res = await evalApp.request("/api/eval/runs");
+    expect(await res.json()).toEqual([
+      { run: "20261221-130000-lens", info: null },
+      { run: "20261221-120000-vision", info: { label: "vision", model: "vendor/a" } },
+    ]);
+  });
+
+  test("채점 저장과 조회", async () => {
+    const saved = await put("20261221-120000-vision", "s1", { usable: true, sameLabelCorrect: true });
+    expect(saved.status).toBe(200);
+    expect((await saved.json()).summary).toMatchObject({ graded: 1, usableRate: 1, sameLabelPrecision: 1 });
+    await put("20261221-120000-vision", "s2", { usable: false, sameLabelCorrect: null });
+    const res = await evalApp.request("/api/eval/runs/20261221-120000-vision");
+    const body = await res.json();
+    expect(body.results).toHaveLength(2);
+    expect(body.info).toEqual({ label: "vision", model: "vendor/a" });
+    expect(body.grades).toEqual({ s1: { usable: true, sameLabelCorrect: true }, s2: { usable: false, sameLabelCorrect: null } });
+    expect(body.summary).toMatchObject({ total: 2, graded: 2, usableRate: 0.5 });
+  });
+
+  test("잘못된 채점 본문은 400", async () => {
+    expect((await put("20261221-120000-vision", "s1", { usable: "yes" })).status).toBe(400);
+  });
+
+  test("run이나 sample 이름에 허용되지 않는 글자가 있으면 400", async () => {
+    expect((await evalApp.request("/api/eval/runs/..%2F..%2Fdata")).status).toBe(400);
+    expect((await put("20261221-120000-vision", "a.b", { usable: true, sameLabelCorrect: null })).status).toBe(400);
+    expect((await evalApp.request("/api/eval/samples/..%2Fx/media")).status).toBe(400);
+  });
+
+  test("없는 실행은 404", async () => {
+    expect((await evalApp.request("/api/eval/runs/nope")).status).toBe(404);
+    expect((await put("nope", "s1", { usable: true, sameLabelCorrect: null })).status).toBe(404);
+  });
+
+  test("샘플 원본 파일", async () => {
+    const res = await evalApp.request("/api/eval/samples/s1/media");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/jpeg");
+    expect(await res.text()).toBe("sample-bytes");
+    expect((await evalApp.request("/api/eval/samples/s9/media")).status).toBe(404);
+  });
+
+  test("/eval.html", async () => {
+    const res = await evalApp.request("/eval.html");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("</html>");
+  });
+});

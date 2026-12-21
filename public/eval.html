@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>find-everything 평가</title>
+<style>
+  :root {
+    --bg: #f4f4f2; --panel: #ffffff; --ink: #1c1c1a; --muted: #6b6b66; --line: #deded9;
+    --accent: #2f5d50; --accent-ink: #ffffff; --bubble: #ecece8; --good: #1f6b3a; --bad: #a3271f;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; }
+  header nav a { color: var(--accent); text-decoration: none; margin-right: 12px; }
+  header nav a[aria-current] { font-weight: 600; text-decoration: underline; }
+  main { padding: 20px 24px; max-width: 1500px; margin: 0 auto; display: grid; gap: 20px; }
+  section, .sample { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+  h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
+  label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 4px; }
+  select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff; }
+  .pick { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .summaries { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 13px; margin: 0; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+  .pass { color: var(--good); font-weight: 600; } .fail { color: var(--bad); font-weight: 600; }
+  .sample { display: grid; grid-template-columns: 240px 1fr 1fr; gap: 16px; align-items: start; }
+  .sample.single { grid-template-columns: 240px 1fr; }
+  @media (max-width: 1000px) { .sample, .sample.single, .pick, .summaries { grid-template-columns: 1fr; } }
+  .original img, .original video { width: 100%; border-radius: 8px; background: var(--bubble); display: block; }
+  .original .id { font-weight: 600; margin-bottom: 6px; overflow-wrap: anywhere; }
+  .original p { font-size: 13px; margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .original .lbl { color: var(--muted); }
+  .col h3 { font-size: 13px; color: var(--muted); margin: 0 0 8px; font-weight: 600; overflow-wrap: anywhere; }
+  .bubble { background: var(--bubble); border-radius: 14px; padding: 8px 12px; white-space: pre-wrap; margin-bottom: 8px; font-size: 14px; display: inline-block; }
+  .cards { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; }
+  .card { flex: 0 0 150px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
+  .card img { width: 100%; height: 150px; object-fit: cover; background: var(--bubble); display: block; }
+  .card .body { padding: 8px; font-size: 12px; }
+  .card .title { font-weight: 600; } .card .subtitle { color: var(--muted); }
+  .card a { color: var(--accent); }
+  .meta { font-size: 12px; color: var(--muted); margin: 6px 0 10px; }
+  .grade { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 13px; border-top: 1px solid var(--line); padding-top: 10px; }
+  .grade .q { color: var(--muted); }
+  .grade button { font: inherit; font-size: 13px; cursor: pointer; border-radius: 999px; border: 1px solid var(--line); padding: 3px 12px; background: #fff; color: var(--ink); }
+  .grade button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .empty { color: var(--muted); }
+  .err { color: var(--bad); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>find-everything 평가</h1>
+  <nav><a href="/">요청 보내기</a><a href="/eval.html" aria-current="page">평가</a></nav>
+</header>
+<main>
+  <section>
+    <h2>실행 고르기</h2>
+    <div class="pick">
+      <div><label for="runA">실행 A</label><select id="runA"></select></div>
+      <div><label for="runB">실행 B (비교용, 선택)</label><select id="runB"></select></div>
+    </div>
+    <div class="summaries"><div id="sumA"></div><div id="sumB"></div></div>
+  </section>
+  <div id="samples"><section class="empty">평가 실행이 없습니다. 터미널에서 npm run eval -- --label 이름 을 먼저 실행해 주세요.</section></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, children = []) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "text") node.textContent = v;
+    else if (k === "class") node.className = v;
+    else node.setAttribute(k, v);
+  }
+  for (const child of children) node.append(child);
+  return node;
+};
+const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : "#");
+const pct = (v) => (v === null ? "채점 전" : `${Math.round(v * 100)}%`);
+const isSame = (r) => { const o = r.result.trace.outcome; return o && o.kind === "found" && (o.header === "same" || o.header === "same_other_color"); };
+
+const loaded = { A: null, B: null };
+
+function renderSummary(slot) {
+  const box = $(`sum${slot}`);
+  box.replaceChildren();
+  const data = loaded[slot];
+  if (!data) return;
+  const s = data.summary;
+  const kv = el("dl", { class: "kv" });
+  const add = (k, v, cls) => kv.append(el("dt", { text: k }), el("dd", cls ? { text: v, class: cls } : { text: v }));
+  const verdict = (pass, value) => (value === null ? undefined : pass ? "pass" : "fail");
+  add("실행", data.run);
+  if (data.info) add("모델", String(data.info.model ?? "") + (data.info.imageSearch ? ` · 이미지 검색 ${data.info.imageSearch}` : ""));
+  add("채점", `${s.graded} / ${s.total}`);
+  add("쓸 만한 답 (기준 80%)", pct(s.usableRate), verdict(s.passUsable, s.usableRate));
+  add("같은 상품 표기 정밀도 (기준 90%)", s.sameLabelPrecision === null ? "해당 없음" : pct(s.sameLabelPrecision), verdict(s.passPrecision, s.sameLabelPrecision));
+  add("브랜드 단서 샘플에서 같은 상품 발견", s.sameFoundRateWithClue === null ? "해당 없음" : pct(s.sameFoundRateWithClue));
+  add("응답 시간 중앙값", s.medianMs === null ? "-" : `${(s.medianMs / 1000).toFixed(1)}초`);
+  add("건당 비용 평균", s.avgCostKrw === null ? "-" : `${s.avgCostKrw.toFixed(1)}원`);
+  box.append(kv);
+}
+
+function gradeControls(slot, r) {
+  const data = loaded[slot];
+  const current = data.grades[r.sampleId] ?? null;
+  const box = el("div", { class: "grade" });
+  const save = async (patch) => {
+    // 아직 답하지 않은 질문은 건드리지 않는다: 같은 상품 표기는 답하기 전까지 null로 둔다
+    const next = { usable: current?.usable ?? false, sameLabelCorrect: isSame(r) ? (current?.sameLabelCorrect ?? null) : null, ...patch };
+    const res = await fetch(`/api/eval/runs/${encodeURIComponent(data.run)}/grades/${encodeURIComponent(r.sampleId)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+    });
+    if (!res.ok) { alert("채점을 저장하지 못했습니다."); return; }
+    const json = await res.json();
+    data.grades = json.grades;
+    data.summary = json.summary;
+    renderAll();
+  };
+  const choice = (question, key, options) => {
+    box.append(el("span", { class: "q", text: question }));
+    for (const [label, value] of options) {
+      const btn = el("button", { type: "button", text: label, "aria-pressed": String(current !== null && current[key] === value) });
+      btn.addEventListener("click", () => save({ [key]: value }));
+      box.append(btn);
+    }
+  };
+  choice("쓸 만한 답인가요?", "usable", [["쓸 만함", true], ["아님", false]]);
+  // 첫 질문에 답한 뒤에 두 번째 질문을 보여 준다 (답하지 않은 질문에 기본값이 저장되지 않게)
+  if (isSame(r) && current !== null) choice("같은 상품 표기가 맞나요?", "sameLabelCorrect", [["맞음", true], ["틀림", false]]);
+  return box;
+}
+
+function resultColumn(slot, r) {
+  const data = loaded[slot];
+  const col = el("div", { class: "col" }, [el("h3", { text: `실행 ${slot}: ${data.run}` })]);
+  if (!r) { col.append(el("div", { class: "empty", text: "이 실행에는 이 샘플이 없습니다." })); return col; }
+  for (const m of r.result.messages) {
+    if (m.type === "text") col.append(el("div", {}, [el("div", { class: "bubble", text: m.text + (m.quickReplies?.length ? `\n[${m.quickReplies.map((q) => q.title).join("] [")}]` : "") })]));
+    else col.append(el("div", { class: "cards" }, m.cards.map((c) => el("div", { class: "card" }, [
+      el("img", { src: safeUrl(c.imageUrl), alt: "", loading: "lazy", referrerpolicy: "no-referrer" }),
+      el("div", { class: "body" }, [el("div", { class: "title", text: c.title }), el("div", { class: "subtitle", text: c.subtitle }),
+        el("a", { href: safeUrl(c.url), target: "_blank", rel: "noopener noreferrer", text: c.buttonTitle })]),
+    ]))));
+  }
+  const t = r.result.trace;
+  if (t.error) col.append(el("div", { class: "err", text: `오류: ${t.error}` }));
+  col.append(el("div", { class: "meta", text: `${(r.totalMs / 1000).toFixed(1)}초 · ${t.costKrw.toFixed(1)}원 · 후보 ${t.candidateCount}개 · ${Object.values(t.models).join(", ") || "모델 없음"}` }));
+  col.append(gradeControls(slot, r));
+  return col;
+}
+
+function renderAll() {
+  renderSummary("A");
+  renderSummary("B");
+  const box = $("samples");
+  box.replaceChildren();
+  const slots = ["A", "B"].filter((s) => loaded[s]);
+  if (slots.length === 0) return;
+  const ids = [...new Set(slots.flatMap((s) => loaded[s].results.map((r) => r.sampleId)))].sort();
+  if (ids.length === 0) { box.append(el("section", { class: "empty", text: "이 실행에는 결과가 없습니다." })); return; }
+  for (const id of ids) {
+    const any = slots.map((s) => loaded[s].results.find((r) => r.sampleId === id)).find(Boolean);
+    const mediaUrl = `/api/eval/samples/${encodeURIComponent(id)}/media`;
+    const media = any.meta.kind === "reel" ? el("video", { src: mediaUrl, controls: "", muted: "", preload: "metadata" }) : el("img", { src: mediaUrl, alt: "원본", loading: "lazy" });
+    const original = el("div", { class: "original" }, [el("div", { class: "id", text: id + (any.meta.hasBrandClue ? " · 브랜드 단서 있음" : "") }), media]);
+    for (const [label, value] of [["캡션", any.meta.caption], ["함께 보낸 말", any.meta.text], ["정답 메모", any.meta.note]]) {
+      if (value) original.append(el("p", {}, [el("span", { class: "lbl", text: `${label}: ` }), document.createTextNode(value)]));
+    }
+    const row = el("div", { class: slots.length === 1 ? "sample single" : "sample" }, [original]);
+    for (const s of slots) row.append(resultColumn(s, loaded[s].results.find((r) => r.sampleId === id)));
+    box.append(row);
+  }
+  box.style.display = "grid";
+  box.style.gap = "16px";
+}
+
+async function load(slot, run) {
+  loaded[slot] = null;
+  if (run) {
+    const res = await fetch(`/api/eval/runs/${encodeURIComponent(run)}`);
+    if (res.ok) loaded[slot] = await res.json();
+  }
+  renderAll();
+}
+
+(async () => {
+  const runs = await (await fetch("/api/eval/runs")).json();
+  if (runs.length === 0) return;
+  for (const slot of ["A", "B"]) {
+    const select = $(`run${slot}`);
+    if (slot === "B") select.append(el("option", { value: "", text: "(비교 안 함)" }));
+    for (const r of runs) select.append(el("option", { value: r.run, text: r.run + (r.info?.model ? ` · ${r.info.model}` : "") }));
+    select.addEventListener("change", () => load(slot, select.value));
+  }
+  await load("A", runs[0].run);
+})();
+</script>
+</body>
+</html>
