@@ -9,6 +9,13 @@ export const MSG = {
   /** 기획서에 없는 문구: 브랜드와 상품명은 알아냈는데 비슷한 상품도 없을 때 */
   identifiedOnly: (brand: string, name: string) => `이 옷은 ${brand}의 ${name}예요. 지금 살 수 있는 곳은 못 찾았어요.`,
   similarOnly: "똑같은 건 못 찾았지만, 비슷한 상품을 가격대별로 골랐어요.",
+  // ---- 상품 찾기 재설계 (2026-12-23): 재설계 문서 4장과 6.5의 문구 ----
+  sameButPrice: "같은 상품은 찾았지만, 말씀하신 가격에 맞는 곳은 없었어요.",
+  identifiedNoSeller: "어떤 상품인지는 찾았어요.",
+  noSellerNow: "지금 살 수 있는 곳은 못 찾았어요.",
+  similarCheaper: "비슷한 디자인, 더 저렴하게 👇",
+  similarAlso: "비슷한 상품도 골랐어요 👇",
+  priceUnknown: "가격은 페이지에서 확인",
   others: "다른 옷도 찾아드릴까요?",
   outOfScope: "이런 물건은 아직 옷만큼 정확하지 않을 수 있어요.",
   noItems: "옷을 못 찾았어요 😢 옷이 잘 보이는 장면을 캡처해서 보내 주세요.",
