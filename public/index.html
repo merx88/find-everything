@@ -176,7 +176,13 @@ function showTrace(trace, totalMs) {
   add("비용 추정", won(trace.costKrw));
   add("쓴 모델", Object.entries(trace.models).map(([k, v]) => `${k}: ${v}`).join(", ") || "없음");
   add("후보 수", String(trace.candidateCount));
-  if (trace.outcome) add("결과", trace.outcome.kind === "found" ? `${trace.outcome.header}, 카드 ${trace.outcome.cards.length}장` : "결과 없음");
+  const a = trace.answer;
+  if (a) {
+    add("결과", a.kind === "found"
+      ? `판매처 ${a.sellers.length}곳, 비슷한 상품 ${a.similar.length}개${a.sellersHiddenByPrice ? " (가격 조건으로 판매처가 모두 빠짐)" : ""}`
+      : "결과 없음");
+    if (a.kind === "found") add("상품 이름", a.identified ? `${a.identified.brand} · ${a.identified.productName}` : "모름");
+  }
   if (trace.error) add("오류", trace.error, "bad");
   box.append(kv);
 
@@ -189,14 +195,17 @@ function showTrace(trace, totalMs) {
     box.append(el("h3", { text: `인식된 품목 (대상: ${rec.targetId ?? "없음"}${Object.keys(rec.constraints).length ? `, 조건: ${JSON.stringify(rec.constraints)}` : ""})` }));
     box.append(table(["ID", "이름", "종류", "범위", "색·소재·핏", "브랜드 단서", "눈에 띔", "검색어"],
       rec.items.map((i) => [i.id, i.label, i.category, i.scope === "in" ? "안" : "밖", [i.color, i.material, i.fit].filter(Boolean).join(" · "),
-        i.brand ? `${i.brand} ${i.productName ?? ""} (${i.brandSource ?? "?"})` : "", i.prominence, i.queries.join(" / ")])));
+        i.brand ? `${i.brand} ${i.productName ?? ""} (${i.brandSource ?? "?"})` : "", i.prominence, i.queries.join(" / ") + (i.exactQuery ? ` | 같은 상품: ${i.exactQuery}` : "")])));
   }
-  if (trace.verified.length) {
+  if (trace.judged.length) {
     box.append(el("h3", { text: "후보별 판정" }));
-    box.append(table(["판정", "유사도", "같은 색", "가격", "쇼핑몰", "제목", "근거"],
-      [...trace.verified].sort((a, b) => b.similarity - a.similarity).map((v) => [
-        { same: "같은 상품", similar: "비슷함", unrelated: "무관" }[v.verdict] ?? v.verdict, v.similarity, v.sameColor ? "예" : "아니오",
-        `${v.price.toLocaleString("ko-KR")}원`, v.mall, v.title, v.evidence.join(", ")])));
+    const verdictText = { same: "같은 상품", similar: "비슷함", unrelated: "무관" };
+    const originText = { lens: "렌즈", shopping_exact: "쇼핑(같은 상품)", shopping_similar: "쇼핑(비슷한 상품)" };
+    const kindText = { store: "쇼핑몰", resale: "리셀", used: "중고", other: "그 외" };
+    box.append(table(["판정", "출처", "종류", "유사도", "같은 색", "가격", "판매처", "제목"],
+      [...trace.judged].sort((x, y) => y.similarity - x.similarity).map((v) => [
+        verdictText[v.verdict] ?? v.verdict, originText[v.origin] ?? v.origin, (kindText[v.pageKind] ?? v.pageKind) + (v.overseas ? " · 해외" : ""),
+        v.similarity, v.sameColor ? "예" : "아니오", v.price === null ? "-" : `${v.price.toLocaleString("ko-KR")}원`, v.seller, v.title])));
   }
 }
 

@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **2026-12-23 변경:** 상품 찾기(검색 수단, 후보 모으기, 검증, 선택, 답장 구성)는 `2026-12-23-product-search-redesign.md` 계획으로 대체됐다. 네이버 쇼핑 검색 API가 종료됐기 때문이다.
+
 **Goal:** 이미지나 영상, 캡션, 사용자 글을 넣으면 "가격대별 상품 답장"이 나오는 핵심 엔진과, 그것을 눈으로 확인하고 채점하는 테스트 화면을 만든다. 인스타 연결 없이 전 과정이 돈다.
 
 **Architecture:** 엔진 하나(`src/engine.ts`)가 요청을 받아 옷 인식 → 상품 찾기 → 검증 → 가격대 선택 → 답장 구성을 순서대로 돌린다. 채널(지금은 테스트 화면), 쇼핑 검색 수단, 이미지 검색 수단, 제휴 링크 변환기는 전부 인터페이스 뒤에 두고 주입한다. 외부 호출(Claude, 네이버, 이미지 검색)은 모두 주입 가능한 함수라 테스트는 가짜로 돈다.

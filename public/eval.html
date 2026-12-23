@@ -80,7 +80,8 @@ const el = (tag, props = {}, children = []) => {
 };
 const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : "#");
 const pct = (v) => (v === null ? "채점 전" : `${Math.round(v * 100)}%`);
-const isSame = (r) => { const o = r.result.trace.outcome; return o && o.kind === "found" && (o.header === "same" || o.header === "same_other_color"); };
+/** 봇이 "같은 상품"이라고 말한 답인가: 판매처를 보여 줬거나 상품 이름을 말했다 */
+const isSame = (r) => { const a = r.result.trace.answer; return Boolean(a && a.kind === "found" && (a.sellers.length > 0 || a.identified)); };
 
 const loaded = { A: null, B: null };
 
@@ -94,7 +95,7 @@ function renderSummary(slot) {
   const add = (k, v, cls) => kv.append(el("dt", { text: k }), el("dd", cls ? { text: v, class: cls } : { text: v }));
   const verdict = (pass, value) => (value === null ? undefined : pass ? "pass" : "fail");
   add("실행", data.run);
-  if (data.info) add("모델", String(data.info.model ?? "") + (data.info.imageSearch ? ` · 이미지 검색 ${data.info.imageSearch}` : ""));
+  if (data.info) add("모델", String(data.info.model ?? "") + (data.info.lens === false ? " · 렌즈 꺼짐" : ""));
   add("채점", `${s.graded} / ${s.total}`);
   add("쓸 만한 답 (기준 80%)", pct(s.usableRate), verdict(s.passUsable, s.usableRate));
   add("같은 상품 표기 정밀도 (기준 90%)", s.sameLabelPrecision === null ? "해당 없음" : pct(s.sameLabelPrecision), verdict(s.passPrecision, s.sameLabelPrecision));
@@ -130,7 +131,7 @@ function gradeControls(slot, r) {
   };
   choice("쓸 만한 답인가요?", "usable", [["쓸 만함", true], ["아님", false]]);
   // 첫 질문에 답한 뒤에 두 번째 질문을 보여 준다 (답하지 않은 질문에 기본값이 저장되지 않게)
-  if (isSame(r) && current !== null) choice("같은 상품 표기가 맞나요?", "sameLabelCorrect", [["맞음", true], ["틀림", false]]);
+  if (isSame(r) && current !== null) choice("상품 이름과 판매처 링크가 그 상품이 맞나요?", "sameLabelCorrect", [["맞음", true], ["틀림", false]]);
   return box;
 }
 
