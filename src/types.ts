@@ -30,6 +30,8 @@ export interface Item {
   boxUncertain?: boolean;
   /** 쇼핑 검색어 1~3개 */
   queries: string[];
+  /** 같은 상품을 찾을 쇼핑 검색어 (브랜드와 상품명을 알 때) */
+  exactQuery?: string | null;
 }
 
 export interface Constraints {
@@ -42,6 +44,8 @@ export interface Recognition {
   items: Item[];
   targetId: string | null;
   constraints: Constraints;
+  /** 사용자 글이 특정 물건을 지목했는가 (장면에서 못 찾았어도 true) */
+  userNamedItem?: boolean;
 }
 
 export interface Product {
@@ -158,3 +162,106 @@ export interface EngineResult {
   messages: OutMessage[];
   trace: Trace;
 }
+
+// ---- 상품 찾기 재설계 (2026-12-23) ----
+
+export interface LensHit {
+  title: string;
+  seller: string;
+  link: string;
+  imageUrl: string;
+  thumbnailUrl: string;
+}
+
+export interface ShoppingHit {
+  title: string;
+  seller: string;
+  /** 원 */
+  price: number;
+  imageUrl: string;
+  /** 구글 상품 페이지 링크 (판매처 링크가 아니다) */
+  googleLink: string | null;
+}
+
+export interface WebHit {
+  title: string;
+  link: string;
+}
+
+export interface SearchResult<T> {
+  hits: T[];
+  credits: number;
+}
+
+/** 검색 수단. 지금은 Serper 하나이고, 쇼핑몰별 공식 API도 같은 틀로 끼운다 */
+export interface SearchProvider {
+  name: string;
+  lens(imageUrl: string): Promise<SearchResult<LensHit>>;
+  shopping(query: string): Promise<SearchResult<ShoppingHit>>;
+  web(query: string): Promise<SearchResult<WebHit>>;
+}
+
+export type ListingOrigin = "lens" | "shopping_exact" | "shopping_similar";
+
+/** 판정 전의 후보 */
+export interface Listing {
+  key: string;
+  origin: ListingOrigin;
+  title: string;
+  seller: string;
+  /** 판매처 직접 링크 (렌즈 후보만 처음부터 있다) */
+  link: string | null;
+  googleLink: string | null;
+  price: number | null;
+  /** 판정에 쓸 썸네일 주소 */
+  imageUrl: string;
+}
+
+export type PageKind = "store" | "resale" | "used" | "other";
+
+export interface JudgedListing extends Listing {
+  verdict: Verdict;
+  sameColor: boolean;
+  /** 0~100 */
+  similarity: number;
+  pageKind: PageKind;
+  overseas: boolean;
+}
+
+/** 같은 상품을 파는 곳 */
+export interface Seller {
+  name: string;
+  link: string;
+  /** false면 판매처가 아니라 구글 상품 페이지 링크 */
+  direct: boolean;
+  price: number | null;
+  imageUrl: string;
+  kind: "store" | "resale";
+  overseas: boolean;
+  affiliate?: "general" | "coupang";
+}
+
+export interface SimilarCard {
+  label: "budget" | "mid" | "premium";
+  title: string;
+  seller: string;
+  price: number;
+  imageUrl: string;
+  link: string;
+  affiliate?: "general" | "coupang";
+}
+
+export type Answer =
+  | {
+      kind: "found";
+      identified: Identified | null;
+      sellers: Seller[];
+      /** 보여 주는 판매처가 원본과 같은 색(색 조건이 있으면 그 색)인가 */
+      sellersSameColor: boolean;
+      /** 같은 상품을 파는 곳은 있었지만 가격 조건 때문에 모두 빠졌다 */
+      sellersHiddenByPrice: boolean;
+      similar: SimilarCard[];
+      /** 비슷한 상품이 모두 같은 상품의 가격보다 싼가 */
+      similarAllCheaper: boolean;
+    }
+  | { kind: "no_results" };

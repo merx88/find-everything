@@ -7,9 +7,12 @@ test("기본값", () => {
   expect(c.openRouterBase).toBe("https://openrouter.ai/api/v1");
   expect(c.imageSearch).toBe("none");
   expect(c.dailyLimit).toBe(30);
-  expect(c.verifyMax).toBe(12);
-  expect(c.frameCount).toBe(4);
-  expect(c.timeoutMs).toBe(30000);
+  expect(c.verifyMax).toBe(18);
+  expect(c.frameCount).toBe(6);
+  expect(c.timeoutMs).toBe(60000);
+  expect(c.serperApiKey).toBeNull();
+  expect(c.serperBase).toBe("https://google.serper.dev");
+  expect(c.serperKrwPerCredit).toBe(1.4);
   expect(c.naverApiBase).toBe("https://openapi.naver.com");
   expect(c.dataDir).toBe("./data");
   expect(c.port).toBe(3000);
@@ -49,4 +52,11 @@ test("잘못된 값은 오류", () => {
   expect(() => loadConfig({ FE_DAILY_LIMIT: "abc" })).toThrow(/FE_DAILY_LIMIT/);
   expect(() => loadConfig({ FE_EFFORT: "extreme" })).toThrow(/FE_EFFORT/);
   expect(() => loadConfig({ FE_VERIFY_MAX: "0" })).toThrow(/FE_VERIFY_MAX/);
+});
+
+test("Serper 설정 덮어쓰기", () => {
+  const c = loadConfig({ SERPER_API_KEY: "k", SERPER_BASE: "http://localhost:9/", FE_SERPER_KRW_PER_CREDIT: "2" });
+  expect(c.serperApiKey).toBe("k");
+  expect(c.serperBase).toBe("http://localhost:9");
+  expect(c.serperKrwPerCredit).toBe(2);
 });

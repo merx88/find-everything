@@ -7,6 +7,10 @@ export interface Config {
   modelVerify: string | null;
   modelFollowup: string | null;
   effort: "low" | "medium" | "high" | null;
+  serperApiKey: string | null;
+  serperBase: string;
+  /** Serper 크레딧 하나의 원화 값 (비용 추정용) */
+  serperKrwPerCredit: number;
   naverClientId: string | null;
   naverClientSecret: string | null;
   naverApiBase: string;
@@ -64,6 +68,9 @@ export function loadConfig(env: Env): Config {
     modelVerify: str("FE_MODEL_VERIFY"),
     modelFollowup: str("FE_MODEL_FOLLOWUP"),
     effort: oneOf("FE_EFFORT", ["low", "medium", "high"] as const),
+    serperApiKey: str("SERPER_API_KEY"),
+    serperBase: (str("SERPER_BASE") ?? "https://google.serper.dev").replace(/\/+$/, ""),
+    serperKrwPerCredit: num("FE_SERPER_KRW_PER_CREDIT", 1.4, 0),
     naverClientId: str("NAVER_CLIENT_ID"),
     naverClientSecret: str("NAVER_CLIENT_SECRET"),
     naverApiBase: (str("NAVER_API_BASE") ?? "https://openapi.naver.com").replace(/\/+$/, ""),
@@ -72,9 +79,9 @@ export function loadConfig(env: Env): Config {
     serpApiKey: str("SERPAPI_KEY"),
     publicBaseUrl: str("PUBLIC_BASE_URL")?.replace(/\/+$/, "") ?? null,
     dailyLimit: num("FE_DAILY_LIMIT", 30, 1),
-    verifyMax: num("FE_VERIFY_MAX", 12, 1),
-    frameCount: num("FE_FRAME_COUNT", 4, 1),
-    timeoutMs: num("FE_TIMEOUT_MS", 30000, 1),
+    verifyMax: num("FE_VERIFY_MAX", 18, 1),
+    frameCount: num("FE_FRAME_COUNT", 6, 1),
+    timeoutMs: num("FE_TIMEOUT_MS", 60000, 1),
     dataDir: str("FE_DATA_DIR") ?? "./data",
     host: str("FE_HOST") ?? "127.0.0.1",
     port: num("PORT", 3000, 1),
