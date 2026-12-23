@@ -44,6 +44,7 @@ const rawItem = (over: Record<string, unknown> = {}) => ({
   frameIndex: 0,
   box: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 },
   queries: ["베이지 울 하프코트"],
+  exactQuery: null,
   ...over,
 });
 
@@ -59,7 +60,7 @@ test("recognize는 id를 붙이고 값을 다듬는다", async () => {
         }),
         rawItem({ label: "슬랙스", category: "슬랙스", prominence: 2 }),
       ],
-      userTargetIndex: null,
+      userNamedItem: false, userTargetIndex: null,
       maxPrice: 50000,
       minPrice: null,
       color: null,
@@ -81,7 +82,7 @@ test("사용자가 지목한 품목이 대상이 된다", async () => {
   const { llm } = fakeLlm({
     recognize: {
       items: [rawItem(), rawItem({ label: "슬랙스", category: "슬랙스", prominence: 2 })],
-      userTargetIndex: 1,
+      userNamedItem: false, userTargetIndex: 1,
       maxPrice: null,
       minPrice: null,
       color: "검정",
@@ -93,16 +94,16 @@ test("사용자가 지목한 품목이 대상이 된다", async () => {
 });
 
 test("품목이 없으면 targetId는 null", async () => {
-  const { llm } = fakeLlm({ recognize: { items: [], userTargetIndex: null, maxPrice: null, minPrice: null, color: null } });
+  const { llm } = fakeLlm({ recognize: { items: [], userNamedItem: false, userTargetIndex: null, maxPrice: null, minPrice: null, color: null } });
   const r = await recognize({ frames: [await jpeg()] }, llm);
-  expect(r.recognition).toEqual({ items: [], targetId: null, constraints: {} });
+  expect(r.recognition).toEqual({ items: [], targetId: null, constraints: {}, userNamedItem: false });
 });
 
 test("빈 브랜드 문자열은 null로, 검색어가 없으면 종류와 색으로 채운다", async () => {
   const { llm } = fakeLlm({
     recognize: {
       items: [rawItem({ brand: "  ", productName: "", queries: [] })],
-      userTargetIndex: null,
+      userNamedItem: false, userTargetIndex: null,
       maxPrice: null,
       minPrice: null,
       color: null,
@@ -115,7 +116,7 @@ test("빈 브랜드 문자열은 null로, 검색어가 없으면 종류와 색�
 });
 
 test("llm에 장면 수만큼 이미지와 캡션, 사용자 글이 들어간다", async () => {
-  const { llm, calls } = fakeLlm({ recognize: { items: [], userTargetIndex: null, maxPrice: null, minPrice: null, color: null } });
+  const { llm, calls } = fakeLlm({ recognize: { items: [], userNamedItem: false, userTargetIndex: null, maxPrice: null, minPrice: null, color: null } });
   const a = await jpeg();
   const b = await jpeg(100, 100);
   await recognize({ frames: [a, b], caption: "오늘의 코디 @brand", text: "이 코트 찾아줘" }, llm);
@@ -139,9 +140,42 @@ test("영역이 잘못돼 장면 전체로 바꾼 품목은 boxUncertain으로 �
         rawItem({ box: { x: 0, y: 0, w: 1, h: 1 } }),
         rawItem({ box: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 } }),
       ],
-      userTargetIndex: null, maxPrice: null, minPrice: null, color: null,
+      userNamedItem: false, userTargetIndex: null, maxPrice: null, minPrice: null, color: null,
     },
   });
   const r = await recognize({ frames: [await jpeg()] }, llm);
   expect(r.recognition.items.map((i) => i.boxUncertain === true)).toEqual([true, false, false]);
+});
+
+test("exactQuery와 userNamedItem을 싣는다", async () => {
+  const { llm } = fakeLlm({
+    recognize: {
+      items: [rawItem({ exactQuery: " Mardi Mercredi Flowermardi sweatshirt " }), rawItem({ exactQuery: "" }), rawItem()],
+      userNamedItem: true, userTargetIndex: 1, maxPrice: null, minPrice: null, color: null,
+    },
+  });
+  const r = await recognize({ frames: [await jpeg()], text: "이 맨투맨 찾아줘" }, llm);
+  expect(r.recognition.items.map((i) => i.exactQuery)).toEqual(["Mardi Mercredi Flowermardi sweatshirt", null, null]);
+  expect(r.recognition.userNamedItem).toBe(true);
+  expect(r.userTargetFound).toBe(true);
+});
+
+test("지목한 물건을 장면에서 못 찾으면 userTargetFound가 false", async () => {
+  const { llm } = fakeLlm({ recognize: { items: [rawItem()], userNamedItem: true, userTargetIndex: null, maxPrice: null, minPrice: null, color: null } });
+  const r = await recognize({ frames: [await jpeg()], text: "팔찌 찾아줘" }, llm);
+  expect(r.recognition.userNamedItem).toBe(true);
+  expect(r.userTargetFound).toBe(false);
+  expect(r.recognition.targetId).toBe("item1");
+});
+
+test("지목하지 않았으면 userTargetFound는 true", async () => {
+  const { llm } = fakeLlm({ recognize: { items: [rawItem()], userNamedItem: false, userTargetIndex: null, maxPrice: null, minPrice: null, color: null } });
+  expect((await recognize({ frames: [await jpeg()] }, llm)).userTargetFound).toBe(true);
+});
+
+test("지시문에 영문 검색어와 지목 여부 안내가 있다", async () => {
+  const { llm, calls } = fakeLlm({ recognize: { items: [], userNamedItem: false, userTargetIndex: null, maxPrice: null, minPrice: null, color: null } });
+  await recognize({ frames: [await jpeg()] }, llm);
+  expect(calls[0].system).toContain("exactQuery");
+  expect(calls[0].system).toContain("userNamedItem");
 });

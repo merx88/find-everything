@@ -15,10 +15,10 @@ const T0 = Date.parse("2026-12-21T12:00:00+09:00");
 const rawItem = (over: Record<string, unknown> = {}) => ({
   label: "코트", category: "코트", scope: "in", color: "베이지", material: "울", fit: "하프", details: [],
   brand: null, productName: null, brandSource: null, prominence: 1, frameIndex: 0,
-  box: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 }, queries: ["베이지 울 하프코트"], ...over,
+  box: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 }, queries: ["베이지 울 하프코트"], exactQuery: null, ...over,
 });
 const recognition = (items: unknown[], over: Record<string, unknown> = {}) => ({
-  items, userTargetIndex: null, maxPrice: null, minPrice: null, color: null, ...over,
+  items, userNamedItem: false, userTargetIndex: null, maxPrice: null, minPrice: null, color: null, ...over,
 });
 const product = (id: string, over: Partial<Product> = {}): Product => ({
   key: `naver:${id}`, title: `상품 ${id}`, brand: null, mall: "A몰", price: 50000,

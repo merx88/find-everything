@@ -25,10 +25,12 @@ const RawItem = z.object({
   frameIndex: z.number(),
   box: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }),
   queries: z.array(z.string()),
+  exactQuery: z.string().nullable(),
 });
 
 const RecognitionOutput = z.object({
   items: z.array(RawItem),
+  userNamedItem: z.boolean(),
   userTargetIndex: z.number().nullable(),
   maxPrice: z.number().nullable(),
   minPrice: z.number().nullable(),
@@ -47,8 +49,10 @@ const SYSTEM = `너는 인스타그램 릴스나 게시물의 장면에서 사�
 - brand, productName: 캡션에 적혀 있거나 사진 속 로고로 확인될 때만 채운다. 추측하지 않는다. 근거가 없으면 null. brandSource는 근거가 캡션이면 "caption", 로고면 "logo", 없으면 null.
 - prominence: 화면에서 가장 크고 중심에 있는 물건이 1, 그다음이 2 … (물건마다 다른 숫자).
 - frameIndex: 그 물건이 가장 잘 보이는 장면의 번호. box: 그 장면에서 물건이 차지하는 영역(왼쪽 위 x, y와 너비 w, 높이 h, 모두 0~1 비율).
-- queries: 한국 쇼핑몰에서 이 물건이나 비슷한 물건을 찾을 한국어 검색어 1~3개. 구체적인 것부터. 예: "베이지 울 더블 하프코트", "베이지 하프코트".
-- 사용자 글이 특정 물건을 가리키면 userTargetIndex에 그 물건의 items 순번(0부터)을 넣는다. 가리키는 물건이 없으면 null.
+- queries: 한국 쇼핑몰에서 **비슷한** 물건을 찾을 한국어 검색어 1~3개. 구체적인 것부터. 브랜드명은 넣지 않는다. 예: "베이지 울 더블 하프코트", "베이지 하프코트".
+- exactQuery: 브랜드와 상품명을 알 때, **바로 그 상품**을 쇼핑에서 찾을 검색어. 브랜드를 보통 영문으로 쓰면 영문 브랜드명과 영문 상품명으로 쓴다(예: "Mardi Mercredi Flowermardi sweatshirt"). 색과 사이즈는 넣지 않는다. 근거가 없으면 null.
+- userNamedItem: 사용자 글이 특정 물건을 가리키면 true("이 코트", "팔찌 찾아줘"). 그 물건을 장면에서 못 찾았어도 true다. 그냥 공유만 했거나 물건을 가리키지 않으면 false.
+- 사용자 글이 가리키는 물건이 items에 있으면 userTargetIndex에 그 순번(0부터)을 넣는다. 가리키지 않았거나 장면에서 못 찾았으면 null.
 - 사용자가 원하는 색을 말했으면 queries는 그 색으로 쓴다.
 - 사용자 글에 가격 조건이 있으면 maxPrice, minPrice에 원 단위 숫자로 넣는다("5만 원 이하" → maxPrice 50000). 원하는 색을 말했으면 color에 넣는다. 없으면 null.`;
 
@@ -67,7 +71,7 @@ const blankToNull = (s: string | null): string | null => (s && s.trim() ? s.trim
 export async function recognize(
   input: RecognizeInput,
   llm: Llm,
-): Promise<{ recognition: Recognition; costKrw: number; model: string }> {
+): Promise<{ recognition: Recognition; userTargetFound: boolean; costKrw: number; model: string }> {
   const content: LlmContent[] = [];
   input.frames.forEach((jpeg, i) => {
     content.push({ type: "text", text: `장면 ${i}` }, { type: "image", jpeg });
@@ -98,6 +102,7 @@ export async function recognize(
       box: clampBox(raw.box),
       ...(isValidBox(raw.box) ? {} : { boxUncertain: true }),
       queries: queries.length > 0 ? queries : [`${raw.color} ${raw.category}`.trim()],
+      exactQuery: blankToNull(raw.exactQuery),
     };
   });
 
@@ -106,8 +111,11 @@ export async function recognize(
   if (data.minPrice !== null && data.minPrice > 0) constraints.minPrice = data.minPrice;
   if (blankToNull(data.color)) constraints.color = data.color!.trim();
 
+  const namedIndexValid = data.userTargetIndex !== null && Number.isInteger(data.userTargetIndex) && Boolean(items[data.userTargetIndex]);
   return {
-    recognition: { items, targetId: pickTarget(items, data.userTargetIndex), constraints },
+    recognition: { items, targetId: pickTarget(items, data.userTargetIndex), constraints, userNamedItem: data.userNamedItem },
+    // 사용자가 물건을 지목했는데 장면에서 찾지 못했으면 false (영상을 더 촘촘히 다시 볼 신호)
+    userTargetFound: !data.userNamedItem || namedIndexValid,
     costKrw,
     model,
   };
