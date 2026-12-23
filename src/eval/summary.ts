@@ -25,7 +25,7 @@ export interface RunResult {
 export const GradeSchema = z.object({
   /** 사람이 보기에 비슷함 이상인 상품이 하나라도 있는가 */
   usable: z.boolean(),
-  /** "같은 상품" 표기가 맞는가. 표기가 없으면 null */
+  /** 상품 이름과 판매처 링크가 그 상품이 맞는가. 같은 상품이라고 말하지 않았으면 null */
   sameLabelCorrect: z.boolean().nullable(),
 });
 export type Grade = z.infer<typeof GradeSchema>;
@@ -46,9 +46,10 @@ export interface Summary {
 export const USABLE_THRESHOLD = 0.8;
 export const PRECISION_THRESHOLD = 0.9;
 
+/** 봇이 "같은 상품"이라고 말한 답인가: 판매처를 보여 줬거나 상품 이름을 말했다 */
 export function labeledSame(r: RunResult): boolean {
-  const o = r.result.trace.outcome;
-  return o?.kind === "found" && (o.header === "same" || o.header === "same_other_color");
+  const a = r.result.trace.answer;
+  return a?.kind === "found" && (a.sellers.length > 0 || a.identified !== null);
 }
 
 const rate = (hits: number, total: number): number | null => (total > 0 ? hits / total : null);

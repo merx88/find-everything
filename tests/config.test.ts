@@ -5,7 +5,6 @@ test("기본값", () => {
   expect(c.model).toBeNull();
   expect(c.effort).toBeNull();
   expect(c.openRouterBase).toBe("https://openrouter.ai/api/v1");
-  expect(c.imageSearch).toBe("none");
   expect(c.dailyLimit).toBe(30);
   expect(c.verifyMax).toBe(18);
   expect(c.frameCount).toBe(6);
@@ -13,11 +12,9 @@ test("기본값", () => {
   expect(c.serperApiKey).toBeNull();
   expect(c.serperBase).toBe("https://google.serper.dev");
   expect(c.serperKrwPerCredit).toBe(1.4);
-  expect(c.naverApiBase).toBe("https://openapi.naver.com");
   expect(c.dataDir).toBe("./data");
   expect(c.port).toBe(3000);
   expect(c.krwPerUsd).toBe(1400);
-  expect(c.lensCostKrw).toBe(20);
   expect(c.ffmpegPath).toBe("ffmpeg");
   expect(c.host).toBe("127.0.0.1");
   expect(c.publicPort).toBe(3001);
@@ -28,14 +25,12 @@ test("환경 변수로 덮어쓰기", () => {
   const c = loadConfig({
     FE_MODEL: "vendor/model-a",
     FE_MODEL_VERIFY: "vendor/model-b",
-    FE_IMAGE_SEARCH: "lens",
     FE_DAILY_LIMIT: "5",
     FE_EFFORT: "low",
   });
   expect(c.model).toBe("vendor/model-a");
   expect(c.modelVerify).toBe("vendor/model-b");
   expect(c.modelRecognize).toBeNull();
-  expect(c.imageSearch).toBe("lens");
   expect(c.dailyLimit).toBe(5);
   expect(c.effort).toBe("low");
 });
@@ -48,7 +43,6 @@ test("빈 문자열은 없는 값으로 본다", () => {
 });
 
 test("잘못된 값은 오류", () => {
-  expect(() => loadConfig({ FE_IMAGE_SEARCH: "bing" })).toThrow(/FE_IMAGE_SEARCH/);
   expect(() => loadConfig({ FE_DAILY_LIMIT: "abc" })).toThrow(/FE_DAILY_LIMIT/);
   expect(() => loadConfig({ FE_EFFORT: "extreme" })).toThrow(/FE_EFFORT/);
   expect(() => loadConfig({ FE_VERIFY_MAX: "0" })).toThrow(/FE_VERIFY_MAX/);

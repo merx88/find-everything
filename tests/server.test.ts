@@ -9,8 +9,8 @@ import type { EngineResult, Trace } from "../src/types.js";
 import { jpeg } from "./helpers/fixtures.js";
 
 const trace: Trace = {
-  requestId: "r1", steps: [], warnings: [], recognition: null, candidateCount: 0, verified: [],
-  outcome: null, costKrw: 0, error: null, models: {},
+  requestId: "r1", steps: [], warnings: [], recognition: null, candidateCount: 0, judged: [],
+  answer: null, costKrw: 0, error: null, models: {},
 };
 const result: EngineResult = { messages: [{ type: "text", text: "찾는 중이에요 👀" }], trace };
 
@@ -135,13 +135,6 @@ test("엔진이 예외를 내면 500과 메시지", async () => {
   expect(await res.json()).toEqual({ error: "boom" });
 });
 
-test("buildEngine: 이미지 검색 설정이 모자라면 변수 이름을 담은 오류", () => {
-  const base = { FE_DATA_DIR: dir };
-  expect(() => buildEngine(loadConfig({ ...base, FE_IMAGE_SEARCH: "vision" }))).toThrow(/GOOGLE_VISION_API_KEY/);
-  expect(() => buildEngine(loadConfig({ ...base, FE_IMAGE_SEARCH: "lens", SERPAPI_KEY: "s" }))).toThrow(/PUBLIC_BASE_URL/);
-  expect(() => buildEngine(loadConfig({ ...base, FE_IMAGE_SEARCH: "lens", PUBLIC_BASE_URL: "https://p" }))).toThrow(/SERPAPI_KEY/);
-});
-
 test("buildEngine: 키가 없어도 조립은 되고 글만 보내면 사용법 안내가 온다", async () => {
   const built = buildEngine(loadConfig({ FE_DATA_DIR: join(dir, "built") }));
   const r = await built.engine.handle({ type: "text", userId: "u1", text: "안녕" });
@@ -152,10 +145,14 @@ test("buildEngine: 키가 없어도 조립은 되고 글만 보내면 사용법 
 describe("평가 API", () => {
   let evalDir: string;
   let evalApp: ReturnType<typeof createApp>;
+  const sameAnswer = {
+    kind: "found", identified: { brand: "B", productName: "P" }, sellersSameColor: true, sellersHiddenByPrice: false, similar: [], similarAllCheaper: false,
+    sellers: [{ name: "무신사", link: "https://m/1", direct: true, price: null, imageUrl: "https://t/1", kind: "store", overseas: false }],
+  };
   const runResult = (sampleId: string, header: "same" | null) => ({
     sampleId,
     meta: { kind: "post", hasBrandClue: true },
-    result: { messages: [], trace: { ...trace, outcome: header ? { kind: "found", header, cards: [], identified: null } : { kind: "no_results" } } },
+    result: { messages: [], trace: { ...trace, answer: header ? sameAnswer : { kind: "no_results" } } },
     totalMs: 1000,
   });
   beforeEach(() => {

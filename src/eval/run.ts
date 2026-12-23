@@ -19,7 +19,7 @@ const failed = (sampleId: string, error: string): EngineResult => ({
   messages: [],
   trace: {
     requestId: `eval-${sampleId}`, steps: [], warnings: [], recognition: null, candidateCount: 0,
-    verified: [], outcome: null, costKrw: 0, error, models: {},
+    judged: [], answer: null, costKrw: 0, error, models: {},
   },
 });
 
@@ -120,7 +120,7 @@ async function main() {
         modelVerify: model ?? config.modelVerify,
         modelFollowup: model ?? config.modelFollowup,
         effort: config.effort,
-        imageSearch: config.imageSearch,
+        lens: Boolean(config.publicBaseUrl),
         verifyMax: config.verifyMax,
         frameCount: config.frameCount,
         startedAt: new Date().toISOString(),

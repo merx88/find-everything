@@ -5,28 +5,36 @@ import { interpret } from "./followup/interpret.js";
 import type { Llm } from "./llm/client.js";
 import { extractFrames } from "./media/frames.js";
 import { cropBox, normalizeImage, UnreadableMediaError } from "./media/image.js";
-import { select } from "./match/select.js";
-import { verify, type ImageFetcher } from "./match/verify.js";
+import { judge, type ImageFetcher } from "./match/judge.js";
+import { buildSellers } from "./match/sellers.js";
+import { pickSimilar } from "./match/similar.js";
 import { recognize } from "./recognize/recognize.js";
-import { compose } from "./reply/compose.js";
+import { composeAnswer } from "./reply/answer.js";
 import { MSG } from "./reply/messages.js";
-import { gather } from "./search/gather.js";
+import { collect } from "./search/collect.js";
+import { findDirectLinks } from "./search/links.js";
 import type { ConversationState, Store } from "./store/db.js";
 import type {
-  Constraints, EngineRequest, EngineResult, Identified, ImageSearchProvider, Item, OutMessage, Outcome, ShoppingProvider, Trace,
+  Answer, Constraints, EngineRequest, EngineResult, Identified, Item, OutMessage, SearchProvider, Seller, ShoppingHit, SimilarCard, Trace,
 } from "./types.js";
 
 export interface EngineDeps {
   config: Config;
   llm: Llm;
   store: Store;
-  shopping: ShoppingProvider[];
-  imageSearch: ImageSearchProvider | null;
+  search: SearchProvider;
+  /** 잘라 낸 사진을 외부에서 볼 수 있는 주소로 올린다. 없으면 렌즈(사진으로 찾기)를 건너뛴다 */
+  publish: ((jpeg: Buffer) => Promise<string>) | null;
   converters: LinkConverter[];
   fetchImage: ImageFetcher;
   now?: () => number;
   newId?: () => string;
 }
+
+/** 직접 링크가 없는 판매처 중 웹 검색으로 링크를 찾아 줄 곳의 수 */
+const MAX_SELLER_LINK_LOOKUPS = 3;
+/** 지목한 물건을 영상에서 못 찾았을 때 다시 볼 장면 수 */
+const RELOOK_FRAMES = 12;
 
 export interface HandleOptions {
   /** 메시지가 만들어지는 대로 채널에 보낸다 */
@@ -55,7 +63,7 @@ export function createEngine(deps: EngineDeps): Engine {
     const startedAt = now();
     const trace: Trace = {
       requestId: newId(), steps: [], warnings: [], recognition: null, candidateCount: 0,
-      verified: [], outcome: null, costKrw: 0, error: null, models: {},
+      judged: [], answer: null, costKrw: 0, error: null, models: {},
     };
     const messages: OutMessage[] = [];
     let closed = false; // 끝난 요청이 메시지를 더 보내지 못하게 한다
@@ -87,7 +95,7 @@ export function createEngine(deps: EngineDeps): Engine {
     };
     const finish = (kind: string): EngineResult => {
       closed = true;
-      const outcome = trace.outcome;
+      const answer = trace.answer;
       store.addRecord({
         id: trace.requestId,
         userId: req.userId,
@@ -96,10 +104,13 @@ export function createEngine(deps: EngineDeps): Engine {
         text: req.type === "media" ? (req.text ?? null) : req.type === "text" ? req.text : null,
         targetCategory: target?.category ?? null,
         targetScope: target?.scope ?? null,
-        sameFound: outcome?.kind === "found" && (outcome.header === "same" || outcome.header === "same_other_color"),
+        sameFound: answer?.kind === "found" && answer.sellers.length > 0,
         trace,
       });
       return { messages, trace };
+    };
+    const addCredits = (credits: number) => {
+      trace.costKrw += credits * config.serperKrwPerCredit;
     };
 
     /** 대상 품목의 상품을 찾아 답장을 만든다 */
@@ -107,53 +118,139 @@ export function createEngine(deps: EngineDeps): Engine {
       const item = state.recognition.items.find((i) => i.id === state.targetId)!;
       target = item;
       const crop = await cropBox(frames[item.frameIndex] ?? frames[0], item.box);
-      const { maxPrice, minPrice, color } = state.constraints;
-      // 가격 조건으로 걸러 낸 것을 "살 곳을 못 찾았다"고 말하지 않도록, 가격 조건이 있으면 상품 이름 안내를 하지 않는다
-      const priceLimited = maxPrice !== undefined || minPrice !== undefined;
-      const identified: Identified | null =
-        item.brand && item.productName && !priceLimited ? { brand: item.brand, productName: item.productName } : null;
+      const { color } = state.constraints;
 
-      const gathered = await timed("gather", () =>
-        gather(item, crop, state.constraints, queriesOverride, { shopping: deps.shopping, imageSearch: deps.imageSearch, verifyMax: config.verifyMax }),
-      );
-      trace.warnings.push(...gathered.warnings);
-      trace.candidateCount = gathered.candidates.length;
-      trace.costKrw += gathered.costKrw;
-
-      if (gathered.candidates.length > 0) {
-        const checked = await timed("verify", () =>
-          verify(item, crop, gathered.candidates, llm, deps.fetchImage, { wantedColor: color, signal: abort.signal }),
-        );
-        trace.warnings.push(...checked.warnings);
-        trace.verified = checked.verified;
-        trace.costKrw += checked.costKrw;
-        if (checked.model) trace.models.verify = checked.model;
-      }
-
-      let outcome: Outcome = await timed("select", () => select(trace.verified, identified, { requireColor: Boolean(color) }));
-      if (outcome.kind === "found" && outcome.cards.length > 0) {
-        outcome = { ...outcome, cards: await applyConverters(outcome.cards, deps.converters) };
+      // 렌즈에는 잘라 낸 물건 사진의 공개 주소가 필요하다
+      let cropUrl: string | null = null;
+      if (item.boxUncertain) {
+        trace.warnings.push("품목 영역이 불확실해 렌즈(사진으로 찾기)를 건너뜁니다");
+      } else if (!deps.publish) {
+        trace.warnings.push("PUBLIC_BASE_URL이 없어 렌즈(사진으로 찾기)를 건너뜁니다");
+      } else {
+        try {
+          cropUrl = await deps.publish(crop);
+        } catch (e) {
+          trace.warnings.push(`잘라 낸 사진을 공개하지 못해 렌즈를 건너뜁니다: ${message(e)}`);
+        }
         guard();
       }
-      trace.outcome = outcome;
+
+      const collected = await timed("collect", () => collect(item, cropUrl, state.constraints, queriesOverride, { search: deps.search, verifyMax: config.verifyMax }));
+      trace.warnings.push(...collected.warnings);
+      trace.candidateCount = collected.listings.length;
+      addCredits(collected.credits);
+
+      let identified: Identified | null = item.brand && item.productName ? { brand: item.brand, productName: item.productName } : null;
+      if (collected.listings.length > 0) {
+        const judgement = await timed("judge", () => judge(item, crop, collected.listings, llm, deps.fetchImage, { wantedColor: color, signal: abort.signal }));
+        trace.warnings.push(...judgement.warnings);
+        trace.judged = judgement.judged;
+        trace.costKrw += judgement.costKrw;
+        if (judgement.model) trace.models.verify = judgement.model;
+        identified = judgement.identified;
+      }
+
+      // 상품 이름은 알아냈는데 그 이름으로 쇼핑 검색을 아직 안 했으면, 판매처에 붙일 가격을 한 번 더 찾는다
+      let extraPrices: ShoppingHit[] = [];
+      const known = identified;
+      if (known && !collected.exactSearched && trace.judged.some((j) => j.verdict === "same")) {
+        extraPrices = await timed("prices", async () => {
+          try {
+            const result = await deps.search.shopping(`${known.brand} ${known.productName}`);
+            addCredits(result.credits);
+            return result.hits;
+          } catch (e) {
+            trace.warnings.push(`serper shopping(가격): ${message(e)}`);
+            return [];
+          }
+        });
+      }
+
+      const picked = await timed("select", () => {
+        const sellerPick = buildSellers(trace.judged, extraPrices, identified, state.constraints, item.brand);
+        return { sellerPick, similarPick: pickSimilar(trace.judged, sellerPick.basePrice, state.constraints, Boolean(color)) };
+      });
+
+      // 쇼핑 검색 결과에는 판매처 직접 링크가 없으므로 웹 검색으로 찾는다
+      const { sellers, similar } = await timed("links", async () => {
+        const drafts = picked.sellerPick.sellers;
+        const lookups = drafts.filter((d) => d.link === null).slice(0, MAX_SELLER_LINK_LOOKUPS);
+        const cards = picked.similarPick.cards;
+        const found = await findDirectLinks(
+          [...lookups.map((d) => ({ title: d.title, seller: d.name })), ...cards.map((c) => ({ title: c.listing.title, seller: c.listing.seller }))],
+          deps.search,
+        );
+        trace.warnings.push(...found.warnings);
+        addCredits(found.credits);
+
+        const sellerList: Seller[] = [];
+        for (const d of drafts) {
+          const lookedUp = lookups.includes(d) ? found.links[lookups.indexOf(d)] : null;
+          const direct = d.link ?? lookedUp;
+          const link = direct ?? d.googleLink;
+          if (!link) continue; // 링크가 하나도 없는 판매처는 보여 줄 수 없다
+          sellerList.push({ name: d.name, link, direct: direct !== null, price: d.price, imageUrl: d.imageUrl, kind: d.kind, overseas: d.overseas });
+        }
+        const similarList: SimilarCard[] = [];
+        cards.forEach((c, i) => {
+          const link = found.links[lookups.length + i] ?? c.listing.googleLink;
+          if (!link) return;
+          similarList.push({ label: c.label, title: c.listing.title, seller: c.listing.seller, price: c.listing.price!, imageUrl: c.listing.imageUrl, link });
+        });
+        return { sellers: sellerList, similar: similarList };
+      });
+
+      const finalSellers = await applyConverters(sellers, (s) => s.name, deps.converters);
+      const finalSimilar = await applyConverters(similar, (c) => c.seller, deps.converters);
+      guard();
+
+      const hiddenByPrice = picked.sellerPick.hiddenByPrice;
+      const answer: Answer =
+        finalSellers.length === 0 && finalSimilar.length === 0 && !identified && !hiddenByPrice
+          ? { kind: "no_results" }
+          : {
+              kind: "found",
+              identified,
+              sellers: finalSellers,
+              sellersSameColor: picked.sellerPick.sameColor,
+              sellersHiddenByPrice: hiddenByPrice,
+              similar: finalSimilar,
+              similarAllCheaper: picked.similarPick.allCheaper,
+            };
+      trace.answer = answer;
 
       const others = state.recognition.items.filter((i) => i.id !== item.id);
-      const reply = await timed("compose", () => compose(outcome, item, others));
-      if (outcome.kind === "found" && outcome.cards.length > 0) {
-        store.putConversation(req.userId, { ...state, lastCardPrices: outcome.cards.map((c) => c.candidate.price) });
-      }
+      const reply = await timed("compose", () => composeAnswer(answer, item, others));
+      // "더 싼 거"의 기준: 비슷한 상품 카드의 가격, 없으면 가격을 아는 판매처의 가격
+      const shownPrices = finalSimilar.length > 0 ? finalSimilar.map((c) => c.price) : finalSellers.flatMap((s) => (s.price !== null ? [s.price] : []));
+      if (shownPrices.length > 0) store.putConversation(req.userId, { ...state, lastCardPrices: shownPrices });
       for (const m of reply) await emit(m);
     };
 
     const work = async () => {
       if (req.type === "media") {
+        const media = req.media;
+        const readFrames = (count: number) =>
+          timed("frames", async () => (media.kind === "image" ? [await normalizeImage(media.data)] : await extractFrames(media.path, count, config.ffmpegPath)));
+        const look = async (frames: Buffer[]) => {
+          const result = await timed("recognize", () => recognize({ frames, caption: req.caption, text: req.text, signal: abort.signal }, llm));
+          trace.recognition = result.recognition;
+          trace.costKrw += result.costKrw;
+          trace.models.recognize = result.model;
+          return result;
+        };
+
         let frames: Buffer[];
+        let recognized: Awaited<ReturnType<typeof recognize>>;
         try {
-          frames = await timed("frames", async () =>
-            req.media.kind === "image"
-              ? [await normalizeImage(req.media.data)]
-              : await extractFrames(req.media.path, config.frameCount, config.ffmpegPath),
-          );
+          frames = await readFrames(config.frameCount);
+          recognized = await look(frames);
+          // 영상에서 지목한 물건을 못 찾았으면 더 촘촘히 한 번 더 본다
+          if (media.kind === "video" && !recognized.userTargetFound) {
+            frames = await readFrames(RELOOK_FRAMES);
+            recognized = await look(frames);
+            if (!recognized.userTargetFound) return void (await say(MSG.noItems));
+          }
         } catch (e) {
           if (e instanceof UnreadableMediaError) {
             trace.warnings.push(e.message);
@@ -161,10 +258,6 @@ export function createEngine(deps: EngineDeps): Engine {
           }
           throw e;
         }
-        const recognized = await timed("recognize", () => recognize({ frames, caption: req.caption, text: req.text, signal: abort.signal }, llm));
-        trace.recognition = recognized.recognition;
-        trace.costKrw += recognized.costKrw;
-        trace.models.recognize = recognized.model;
         const { recognition } = recognized;
         if (!recognition.targetId) return void (await say(MSG.noItems));
 

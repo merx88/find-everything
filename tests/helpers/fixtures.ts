@@ -1,6 +1,6 @@
 import sharp from "sharp";
 import type { Llm, LlmCall } from "../../src/llm/client.js";
-import type { Candidate, Item, Verified } from "../../src/types.js";
+import type { Item } from "../../src/types.js";
 
 export function item(over: Partial<Item> = {}): Item {
   return {
@@ -21,25 +21,6 @@ export function item(over: Partial<Item> = {}): Item {
     queries: ["베이지 울 하프코트"],
     ...over,
   };
-}
-
-export function candidate(over: Partial<Candidate> = {}): Candidate {
-  return {
-    key: "naver:1",
-    title: "울 하프코트",
-    brand: null,
-    mall: "A몰",
-    price: 50000,
-    link: "https://shop.example/1",
-    imageUrl: "https://img.example/1.jpg",
-    provider: "naver",
-    evidence: ["keyword"],
-    ...over,
-  };
-}
-
-export function verifiedOf(over: Partial<Verified> = {}): Verified {
-  return { ...candidate(), verdict: "similar", sameColor: true, similarity: 70, ...over };
 }
 
 export function jpeg(width = 200, height = 200): Promise<Buffer> {

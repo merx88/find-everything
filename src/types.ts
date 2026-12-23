@@ -48,72 +48,12 @@ export interface Recognition {
   userNamedItem?: boolean;
 }
 
-export interface Product {
-  /** `${provider}:${상품 ID}`, 없으면 link */
-  key: string;
-  title: string;
-  brand: string | null;
-  mall: string;
-  /** 원 */
-  price: number;
-  link: string;
-  imageUrl: string;
-  provider: string;
-}
-
-export type Evidence = "brand_clue" | "image_match" | "keyword";
-
-export interface Candidate extends Product {
-  evidence: Evidence[];
-}
-
-export interface ImageMatch {
-  pageUrl: string;
-  pageTitle: string;
-  imageUrl: string | null;
-  /** 원화일 때만 값이 있다 */
-  price: number | null;
-  source: string | null;
-}
-
-export interface ShoppingProvider {
-  name: string;
-  search(query: string, limit: number): Promise<Product[]>;
-}
-
-export interface ImageSearchProvider {
-  name: string;
-  costKrw: number;
-  search(jpeg: Buffer): Promise<ImageMatch[]>;
-}
-
 export type Verdict = "same" | "similar" | "unrelated";
-
-export interface Verified extends Candidate {
-  verdict: Verdict;
-  sameColor: boolean;
-  /** 0~100 */
-  similarity: number;
-}
-
-export type CardLabel = "same" | "same_other_color" | "budget" | "mid" | "premium";
-
-export interface Card {
-  label: CardLabel;
-  candidate: Verified;
-  affiliate?: "general" | "coupang";
-}
 
 export interface Identified {
   brand: string;
   productName: string;
 }
-
-export type FoundHeader = "same" | "same_other_color" | "similar_only" | "identified_unavailable";
-
-export type Outcome =
-  | { kind: "found"; header: FoundHeader; cards: Card[]; identified: Identified | null }
-  | { kind: "no_results" };
 
 export interface QuickReply {
   title: string;
@@ -151,8 +91,8 @@ export interface Trace {
   warnings: string[];
   recognition: Recognition | null;
   candidateCount: number;
-  verified: Verified[];
-  outcome: Outcome | null;
+  judged: JudgedListing[];
+  answer: Answer | null;
   costKrw: number;
   error: string | null;
   models: Partial<Record<LlmStep, string>>;
@@ -163,7 +103,7 @@ export interface EngineResult {
   trace: Trace;
 }
 
-// ---- 상품 찾기 재설계 (2026-12-23) ----
+// ---- 상품 찾기 ----
 
 export interface LensHit {
   title: string;

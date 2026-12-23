@@ -1,19 +1,28 @@
 import { summarize, type Grade, type RunResult } from "../../src/eval/summary.js";
-import type { FoundHeader, Trace } from "../../src/types.js";
+import type { Answer, Trace } from "../../src/types.js";
 
-const trace = (header: FoundHeader | null, costKrw: number): Trace => ({
-  requestId: "r", steps: [], warnings: [], recognition: null, candidateCount: 0, verified: [],
-  outcome: header ? { kind: "found", header, cards: [], identified: null } : { kind: "no_results" },
-  costKrw, error: null, models: {},
+type Shape = "same" | "name_only" | "similar_only" | null;
+const answerOf = (shape: Shape): Answer => {
+  if (shape === null) return { kind: "no_results" };
+  const base = { kind: "found" as const, sellersSameColor: true, sellersHiddenByPrice: false, similar: [], similarAllCheaper: false };
+  if (shape === "same") {
+    return { ...base, identified: { brand: "B", productName: "P" }, sellers: [{ name: "무신사", link: "https://m/1", direct: true, price: null, imageUrl: "https://t/1", kind: "store", overseas: false }] };
+  }
+  if (shape === "name_only") return { ...base, identified: { brand: "B", productName: "P" }, sellers: [] };
+  return { ...base, identified: null, sellers: [] };
+};
+const trace = (shape: Shape, costKrw: number): Trace => ({
+  requestId: "r", steps: [], warnings: [], recognition: null, candidateCount: 0, judged: [],
+  answer: answerOf(shape), costKrw, error: null, models: {},
 });
-const res = (sampleId: string, header: FoundHeader | null, totalMs: number, costKrw: number, hasBrandClue: boolean): RunResult => ({
-  sampleId, meta: { kind: "post", hasBrandClue }, result: { messages: [], trace: trace(header, costKrw) }, totalMs,
+const res = (sampleId: string, shape: Shape, totalMs: number, costKrw: number, hasBrandClue: boolean): RunResult => ({
+  sampleId, meta: { kind: "post", hasBrandClue }, result: { messages: [], trace: trace(shape, costKrw) }, totalMs,
 });
 
 const results = [
   res("a", "same", 8000, 40, true),
   res("b", "similar_only", 12000, 60, true),
-  res("c", "same_other_color", 9000, 50, false),
+  res("c", "name_only", 9000, 50, false),
   res("d", null, 5000, 20, false),
 ];
 

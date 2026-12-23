@@ -6,8 +6,8 @@ import { runSamples } from "../../src/eval/run.js";
 import type { EngineRequest, EngineResult, Trace } from "../../src/types.js";
 
 const trace: Trace = {
-  requestId: "r", steps: [], warnings: [], recognition: null, candidateCount: 0, verified: [],
-  outcome: { kind: "no_results" }, costKrw: 5, error: null, models: {},
+  requestId: "r", steps: [], warnings: [], recognition: null, candidateCount: 0, judged: [],
+  answer: { kind: "no_results" }, costKrw: 5, error: null, models: {},
 };
 const ok: EngineResult = { messages: [{ type: "text", text: "ok" }], trace };
 

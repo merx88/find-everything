@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { createEngine, type Engine } from "../src/engine.js";
 import { LlmOutputError, type Llm, type LlmCall } from "../src/llm/client.js";
 import { MSG } from "../src/reply/messages.js";
 import { openStore, type Store } from "../src/store/db.js";
-import type { Constraints, EngineRequest, EngineResult, OutMessage, Product, ShoppingProvider } from "../src/types.js";
+import type { EngineRequest, EngineResult, LensHit, OutMessage, SearchProvider, ShoppingHit, WebHit } from "../src/types.js";
 import { jpeg } from "./helpers/fixtures.js";
 
 const T0 = Date.parse("2026-12-21T12:00:00+09:00");
@@ -20,17 +21,30 @@ const rawItem = (over: Record<string, unknown> = {}) => ({
 const recognition = (items: unknown[], over: Record<string, unknown> = {}) => ({
   items, userNamedItem: false, userTargetIndex: null, maxPrice: null, minPrice: null, color: null, ...over,
 });
-const product = (id: string, over: Partial<Product> = {}): Product => ({
-  key: `naver:${id}`, title: `상품 ${id}`, brand: null, mall: "A몰", price: 50000,
-  link: `https://shop.example/${id}`, imageUrl: `https://img.example/${id}.jpg`, provider: "naver", ...over,
+const lensHit = (title: string, seller: string, link: string): LensHit => ({ title, seller, link, imageUrl: `https://img/${title}`, thumbnailUrl: `https://thumb/${title}` });
+const shopHit = (title: string, seller: string, price: number, googleLink: string | null = `https://www.google.com/search?prd=${title}`): ShoppingHit => ({
+  title, seller, price, imageUrl: `https://t/${title}`, googleLink,
 });
+const followup = (over: Record<string, unknown> = {}) => ({ intent: "refine", targetIndex: null, cheaper: false, maxPrice: null, minPrice: null, color: null, queries: null, ...over });
 
+interface Judgement {
+  verdict?: string;
+  sameColor?: boolean;
+  pageKind?: string;
+  overseas?: boolean;
+  similarity?: number;
+}
 interface World {
-  recognize?: unknown;
-  /** 상품 제목 → 판정. 없는 제목은 similar */
-  verdicts?: Record<string, string>;
+  /** 인식 응답. 함수면 몇 번째 인식 호출인지(0부터)를 받는다 */
+  recognize?: unknown | ((call: number) => unknown);
+  /** 후보 제목 → 판정. 없는 제목은 비슷함 */
+  verdicts?: Record<string, Judgement>;
+  judgeName?: { brand: string; productName: string } | null;
   followup?: unknown;
-  products?: Record<string, Product[]>;
+  lens?: LensHit[] | Error;
+  shopping?: Record<string, ShoppingHit[] | Error>;
+  web?: Record<string, WebHit[]>;
+  noPublish?: boolean;
   llmDelayMs?: number;
   llmError?: Error;
   dailyLimit?: number;
@@ -41,168 +55,315 @@ interface World {
 
 let photo: Buffer;
 let frame: Buffer;
+let video: string;
 beforeAll(async () => {
   photo = await jpeg(300, 300);
   frame = await jpeg(600, 800);
+  video = join(mkdtempSync(join(tmpdir(), "fe-engine-video-")), "clip.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=duration=6:size=320x240:rate=10", "-pix_fmt", "yuv420p", video]);
 });
 
 function setup(world: World) {
   const dir = mkdtempSync(join(tmpdir(), "fe-engine-"));
   const store: Store = openStore(dir);
   const llmCalls: LlmCall<unknown>[] = [];
+  let recognizeCount = 0;
   const llm: Llm = {
     async call<T>(req: LlmCall<T>) {
       llmCalls.push(req as LlmCall<unknown>);
       if (world.llmDelayMs) await new Promise((r) => setTimeout(r, world.llmDelayMs));
       if (world.llmError) throw world.llmError;
       let raw: unknown;
-      if (req.step === "recognize") raw = world.recognize;
+      if (req.step === "recognize") raw = typeof world.recognize === "function" ? (world.recognize as (n: number) => unknown)(recognizeCount++) : world.recognize;
       else if (req.step === "followup") raw = world.followup;
       else {
-        const titles = req.content.flatMap((c) => (c.type === "text" ? [/^후보 (\d+): (.*) \/ /.exec(c.text)] : [])).filter(Boolean) as RegExpExecArray[];
-        raw = { results: titles.map((m) => ({ index: Number(m[1]), verdict: world.verdicts?.[m[2]] ?? "similar", sameColor: true, similarity: 70 })) };
+        const found = req.content.flatMap((c) => (c.type === "text" ? [/^후보 (\d+) \[[^\]]+\]: (.*) \/ /.exec(c.text)] : [])).filter(Boolean) as RegExpExecArray[];
+        raw = {
+          results: found.map((m) => ({ index: Number(m[1]), verdict: "similar", sameColor: true, similarity: 70, pageKind: "store", overseas: false, ...world.verdicts?.[m[2]] })),
+          brand: world.judgeName?.brand ?? null,
+          productName: world.judgeName?.productName ?? null,
+        };
       }
       return { data: req.schema.parse(raw), costKrw: 10, ms: 1, model: `fake/${req.step}` };
     },
   };
-  const searches: { query: string }[] = [];
-  const shopping: ShoppingProvider = {
-    name: "naver",
-    async search(query, limit) {
-      searches.push({ query });
-      return (world.products?.[query] ?? []).slice(0, limit);
+  const calls = { lens: [] as string[], shopping: [] as string[], web: [] as string[], published: [] as Buffer[] };
+  const search: SearchProvider = {
+    name: "fake",
+    async lens(url) {
+      calls.lens.push(url);
+      if (world.lens instanceof Error) throw world.lens;
+      return { hits: world.lens ?? [], credits: 3 };
+    },
+    async shopping(q) {
+      calls.shopping.push(q);
+      const hit = world.shopping?.[q];
+      if (hit instanceof Error) throw hit;
+      return { hits: hit ?? [], credits: 2 };
+    },
+    async web(q) {
+      calls.web.push(q);
+      return { hits: world.web?.[q] ?? [], credits: 1 };
     },
   };
   let now = T0;
   let seq = 0;
   const engine: Engine = createEngine({
-    config: loadConfig({ FE_DATA_DIR: dir, FE_DAILY_LIMIT: String(world.dailyLimit ?? 30), FE_TIMEOUT_MS: String(world.timeoutMs ?? 30000), ...world.env }),
-    llm, store, shopping: [shopping], imageSearch: null, converters: world.converters ?? [],
+    config: loadConfig({ FE_DATA_DIR: dir, FE_DAILY_LIMIT: String(world.dailyLimit ?? 30), FE_TIMEOUT_MS: String(world.timeoutMs ?? 60000), ...world.env }),
+    llm, store, search,
+    publish: world.noPublish
+      ? null
+      : async (jpegBytes) => {
+          calls.published.push(jpegBytes);
+          return `https://pub.example/crops/${calls.published.length}.jpg`;
+        },
+    converters: world.converters ?? [],
     fetchImage: async () => photo,
     now: () => now,
     newId: () => `req${++seq}`,
   });
-  return { engine, store, llmCalls, searches, dir, world, advance: (ms: number) => { now += ms; } };
+  return { engine, store, llmCalls, calls, dir, world, advance: (ms: number) => { now += ms; } };
 }
 
 const mediaReq = (over: Partial<Extract<EngineRequest, { type: "media" }>> = {}): EngineRequest => ({
   type: "media", userId: "u1", kind: "reel", media: { kind: "image", data: frame }, ...over,
 });
 const texts = (r: EngineResult) => r.messages.map((m) => (m.type === "text" ? m.text : "(cards)"));
-const stepCalls = (calls: LlmCall<unknown>[], step: string) => calls.filter((c) => c.step === step).length;
+const cardSets = (r: EngineResult) => r.messages.flatMap((m) => (m.type === "cards" ? [m.cards] : []));
+const stepCalls = (list: LlmCall<unknown>[], step: string) => list.filter((c) => c.step === step).length;
+const images = (c: LlmCall<unknown>) => c.content.filter((x) => x.type === "image").length;
 
-const coatAndSlacks = recognition([
-  rawItem({ brand: "브랜드A", productName: "하프코트", brandSource: "caption" }),
-  rawItem({ label: "슬랙스", category: "슬랙스", prominence: 2, queries: ["그레이 와이드 슬랙스"] }),
-]);
-const coatProducts = {
-  "브랜드A 하프코트": [product("same", { title: "브랜드A 하프코트", brand: "브랜드A", mall: "29CM", price: 219000 })],
-  "베이지 울 하프코트": [product("a", { title: "울 하프코트 A", price: 39900 }), product("b", { title: "울 하프코트 B", price: 89000 })],
-  "그레이 와이드 슬랙스": [product("s1", { title: "와이드 슬랙스", price: 45000 })],
-};
-
-test("시나리오 1: 같은 상품", async () => {
-  const w = setup({ recognize: coatAndSlacks, products: coatProducts, verdicts: { "브랜드A 하프코트": "same" } });
-  const sent: OutMessage[] = [];
-  const r = await w.engine.handle(mediaReq({ caption: "코트 @브랜드A 하프코트", text: "이 코트 찾아줘" }), { send: async (m) => { sent.push(m); } });
-  expect(sent[0]).toEqual({ type: "text", text: "찾는 중이에요 👀" });
-  expect(sent).toEqual(r.messages);
-  expect(texts(r)).toEqual([MSG.ack, MSG.same, "(cards)", MSG.others]);
-  const cards = r.messages[2].type === "cards" ? r.messages[2].cards : [];
-  expect(cards.map((c) => c.title)).toEqual(["[같은 상품] 브랜드A 하프코트", "[가성비] 울 하프코트 A", "[중간] 울 하프코트 B"]);
-  expect(r.trace.steps.map((s) => s.name)).toEqual(["frames", "recognize", "gather", "verify", "select", "compose"]);
-  expect(r.trace.costKrw).toBe(20);
-  expect(r.trace.models).toEqual({ recognize: "fake/recognize", verify: "fake/verify" });
-  expect(r.trace.candidateCount).toBe(3);
-  expect(r.trace.error).toBeNull();
-  expect(w.store.listRecords(1)[0]).toMatchObject({ id: "req1", userId: "u1", kind: "reel", text: "이 코트 찾아줘", sameFound: true, targetCategory: "코트", targetScope: "in" });
-  // 인식에는 캡션과 사용자 글이 들어갔다
-  const recognizeText = w.llmCalls[0].content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
-  expect(recognizeText).toContain("코트 @브랜드A 하프코트");
+const brandedCoat = rawItem({ brand: "브랜드A", productName: "하프코트", brandSource: "caption" });
+const slacks = rawItem({ label: "슬랙스", category: "슬랙스", prominence: 2, queries: ["그레이 와이드 슬랙스"] });
+/** 브랜드 단서가 있는 코트: 렌즈가 무신사와 공식몰을 찾고, 쇼핑이 무신사 가격과 더 싼 비슷한 상품을 준다 */
+const sameWorld = (over: Partial<World> = {}): World => ({
+  recognize: recognition([brandedCoat, slacks]),
+  lens: [lensHit("브랜드A 하프코트", "무신사", "https://www.musinsa.com/products/1"), lensHit("브랜드A 하프코트 베이지", "브랜드A 공식몰", "https://brand-a.example/p/1")],
+  shopping: {
+    "브랜드A 하프코트": [shopHit("브랜드A 하프코트 정품", "무신사", 89000)],
+    "베이지 울 하프코트": [shopHit("울 하프코트 A", "에이블리", 19900), shopHit("울 하프코트 B", "지그재그", 39000), shopHit("울 하프코트 C", "SSG", 150000)],
+    "그레이 와이드 슬랙스": [shopHit("와이드 슬랙스", "에이블리", 45000)],
+  },
+  web: {
+    "울 하프코트 A 에이블리": [{ title: "t", link: "https://m.a-bly.com/goods/1" }],
+    "울 하프코트 B 지그재그": [{ title: "t", link: "https://zigzag.kr/catalog/2" }],
+    "와이드 슬랙스 에이블리": [{ title: "t", link: "https://m.a-bly.com/goods/9" }],
+  },
+  verdicts: { "브랜드A 하프코트": { verdict: "same" }, "브랜드A 하프코트 베이지": { verdict: "same" }, "브랜드A 하프코트 정품": { verdict: "same" } },
+  ...over,
 });
 
-test("시나리오 2: 비슷한 상품만", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts });
+test("같은 상품: 판매처 카드와 더 저렴한 비슷한 상품", async () => {
+  const w = setup(sameWorld());
+  const sent: OutMessage[] = [];
+  const r = await w.engine.handle(mediaReq({ caption: "코트 @브랜드A 하프코트", text: "이 코트 찾아줘" }), { send: async (m) => { sent.push(m); } });
+  expect(sent[0]).toEqual({ type: "text", text: MSG.ack });
+  expect(sent).toEqual(r.messages);
+  expect(texts(r)).toEqual([MSG.ack, "찾았어요! 같은 상품이에요 ✨\n브랜드A · 하프코트", "(cards)", MSG.similarCheaper, "(cards)", MSG.others]);
+  const [sellers, similar] = cardSets(r);
+  expect(sellers.map((c) => [c.title, c.subtitle, c.url])).toEqual([
+    ["무신사", "89,000원", "https://www.musinsa.com/products/1"],
+    ["브랜드A 공식몰", "가격은 페이지에서 확인", "https://brand-a.example/p/1"],
+  ]);
+  expect(similar.map((c) => [c.title, c.subtitle, c.url])).toEqual([
+    ["[가성비] 울 하프코트 A", "19,900원 · 에이블리", "https://m.a-bly.com/goods/1"],
+    ["[프리미엄] 울 하프코트 B", "39,000원 · 지그재그", "https://zigzag.kr/catalog/2"],
+  ]);
+  expect(r.trace.steps.map((s) => s.name)).toEqual(["frames", "recognize", "collect", "judge", "select", "links", "compose"]);
+  expect(r.trace.costKrw).toBeCloseTo(20 + (3 + 2 + 2 + 2) * 1.4);
+  expect(r.trace.models).toEqual({ recognize: "fake/recognize", verify: "fake/verify" });
+  expect(r.trace.candidateCount).toBe(6);
+  expect(r.trace.answer).toMatchObject({ kind: "found", identified: { brand: "브랜드A", productName: "하프코트" }, similarAllCheaper: true });
+  expect(r.trace.error).toBeNull();
+  expect(w.store.listRecords(1)[0]).toMatchObject({ id: "req1", kind: "reel", text: "이 코트 찾아줘", sameFound: true, targetCategory: "코트", targetScope: "in" });
+  expect(w.calls.lens).toEqual(["https://pub.example/crops/1.jpg"]);
+  expect(w.calls.published).toHaveLength(1);
+});
+
+test("비슷한 상품만: 가격대별 3칸", async () => {
+  const w = setup({
+    recognize: recognition([rawItem()]),
+    lens: [lensHit("어떤 코트", "A몰", "https://a.example/1")],
+    shopping: { "베이지 울 하프코트": [shopHit("A", "에이블리", 19900, null), shopHit("B", "지그재그", 39000), shopHit("C", "무신사", 89000)] },
+    web: { "A 에이블리": [{ title: "t", link: "https://m.a-bly.com/goods/1" }], "C 무신사": [{ title: "t", link: "https://www.coupang.com/x" }] },
+  });
   const r = await w.engine.handle(mediaReq());
   expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)"]);
+  // A: 웹 검색으로 직접 링크 / B: 못 찾아 구글 상품 페이지 링크 / C: 다른 사이트 링크는 쓰지 않고 구글 상품 페이지 링크
+  expect(cardSets(r)[0].map((c) => [c.title, c.url])).toEqual([
+    ["[가성비] A", "https://m.a-bly.com/goods/1"],
+    ["[중간] B", "https://www.google.com/search?prd=B"],
+    ["[프리미엄] C", "https://www.google.com/search?prd=C"],
+  ]);
   expect(w.store.listRecords(1)[0].sameFound).toBe(false);
 });
 
-test("시나리오 3: 여러 벌 → 다른 옷 버튼, 버튼을 누르면 재분석 없이 그 품목", async () => {
-  const w = setup({ recognize: coatAndSlacks, products: coatProducts });
+test("직접 링크도 구글 상품 페이지 링크도 없는 카드는 뺀다", async () => {
+  const w = setup({ recognize: recognition([rawItem()]), shopping: { "베이지 울 하프코트": [shopHit("A", "에이블리", 19900, null), shopHit("B", "지그재그", 39000)] } });
+  const r = await w.engine.handle(mediaReq());
+  expect(cardSets(r)[0].map((c) => c.title)).toEqual(["[프리미엄] B"]);
+});
+
+test("publish가 없으면 렌즈를 건너뛰고 경고를 남기며 쇼핑만으로 답한다", async () => {
+  const w = setup(sameWorld({ noPublish: true }));
+  const r = await w.engine.handle(mediaReq());
+  expect(w.calls.lens).toEqual([]);
+  expect(r.trace.warnings.join("\n")).toMatch(/PUBLIC_BASE_URL/);
+  // 쇼핑에서만 나온 무신사: 직접 링크를 못 찾아 구글 상품 페이지 링크
+  expect(cardSets(r)[0].map((c) => [c.title, c.subtitle])).toEqual([["무신사", "89,000원"]]);
+  expect(texts(r)[1]).toBe("찾았어요! 같은 상품이에요 ✨\n브랜드A · 하프코트");
+});
+
+test("쇼핑에서만 나온 판매처는 웹 검색으로 직접 링크를 찾는다", async () => {
+  const w = setup(sameWorld({ noPublish: true, web: { "브랜드A 하프코트 정품 무신사": [{ title: "t", link: "https://www.musinsa.com/products/77" }] } }));
+  const r = await w.engine.handle(mediaReq());
+  expect(cardSets(r)[0][0].url).toBe("https://www.musinsa.com/products/77");
+  expect(r.trace.answer).toMatchObject({ sellers: [{ name: "무신사", direct: true }] });
+});
+
+test("이름은 AI가 알아냈는데 같은 상품 쇼핑을 안 했으면 가격 검색을 한 번 더 한다", async () => {
+  const w = setup({
+    recognize: recognition([rawItem()]),
+    lens: [lensHit("마르디 플라워마르디 스웨트셔츠", "무신사", "https://www.musinsa.com/products/5")],
+    verdicts: { "마르디 플라워마르디 스웨트셔츠": { verdict: "same" } },
+    judgeName: { brand: "마르디 메크르디", productName: "플라워마르디 스웨트셔츠" },
+    shopping: { "마르디 메크르디 플라워마르디 스웨트셔츠": [shopHit("마르디 메크르디 플라워마르디 스웨트셔츠 오트밀", "무신사", 89000)] },
+  });
+  const r = await w.engine.handle(mediaReq());
+  expect(r.trace.steps.map((s) => s.name)).toEqual(["frames", "recognize", "collect", "judge", "prices", "select", "links", "compose"]);
+  expect(texts(r)[1]).toBe("찾았어요! 같은 상품이에요 ✨\n마르디 메크르디 · 플라워마르디 스웨트셔츠");
+  expect(cardSets(r)[0].map((c) => [c.title, c.subtitle])).toEqual([["무신사", "89,000원"]]);
+  expect(w.calls.shopping).toContain("마르디 메크르디 플라워마르디 스웨트셔츠");
+});
+
+test("색만 다른 같은 상품", async () => {
+  const w = setup(sameWorld({ verdicts: { "브랜드A 하프코트": { verdict: "same", sameColor: false }, "브랜드A 하프코트 베이지": { verdict: "unrelated" }, "브랜드A 하프코트 정품": { verdict: "unrelated" } } }));
+  expect(texts(await w.engine.handle(mediaReq()))[1]).toBe("찾았어요! 같은 상품인데 색이 달라요.\n브랜드A · 하프코트");
+});
+
+test("중고와 쇼핑몰이 아닌 페이지는 판매처가 되지 않는다", async () => {
+  const w = setup({
+    recognize: recognition([brandedCoat]),
+    lens: [lensHit("블로그 후기", "네이버 블로그", "https://blog.naver.com/x"), lensHit("리셀 코트", "KREAM", "https://kream.co.kr/products/3")],
+    verdicts: { "블로그 후기": { verdict: "same", pageKind: "other" }, "리셀 코트": { verdict: "same" } },
+  });
+  const r = await w.engine.handle(mediaReq());
+  expect(cardSets(r)[0].map((c) => [c.title, c.subtitle])).toEqual([["KREAM", "리셀 · 가격은 페이지에서 확인"]]);
+});
+
+test("검색이 전부 실패하면 결과 없음, 캡션 단서가 있으면 이름만 안내", async () => {
+  const failing = { lens: new Error("Serper lens 실패 (429)"), shopping: { "베이지 울 하프코트": new Error("500"), "브랜드A 하프코트": new Error("500") } };
+  const none = setup({ recognize: recognition([rawItem()]), ...failing });
+  const r1 = await none.engine.handle(mediaReq());
+  expect(texts(r1)).toEqual([MSG.ack, MSG.noResults]);
+  expect(r1.trace.warnings.length).toBeGreaterThanOrEqual(2);
+  expect(r1.trace.steps.map((s) => s.name)).toEqual(["frames", "recognize", "collect", "select", "links", "compose"]);
+  const clue = setup({ recognize: recognition([brandedCoat]), ...failing });
+  expect(texts(await clue.engine.handle(mediaReq()))).toEqual([MSG.ack, `${MSG.identifiedNoSeller}\n브랜드A · 하프코트\n${MSG.noSellerNow}`]);
+});
+
+test("모든 후보가 무관하면 결과 없음", async () => {
+  const w = setup({ recognize: recognition([rawItem()]), shopping: { "베이지 울 하프코트": [shopHit("X", "A몰", 10000)] }, verdicts: { X: { verdict: "unrelated" } } });
+  expect(texts(await w.engine.handle(mediaReq()))).toEqual([MSG.ack, MSG.noResults]);
+});
+
+test("가격 조건으로 판매처가 다 빠지면 그렇게 말하고 조건 안의 비슷한 상품을 보여 준다", async () => {
+  const w = setup(sameWorld({
+    recognize: recognition([brandedCoat], { maxPrice: 50000 }),
+    lens: [lensHit("브랜드A 하프코트", "무신사", "https://www.musinsa.com/products/1")],
+  }));
+  const r = await w.engine.handle(mediaReq({ text: "5만 원 이하로" }));
+  expect(texts(r)).toEqual([MSG.ack, `${MSG.sameButPrice}\n브랜드A · 하프코트`, MSG.similarAlso, "(cards)"]);
+  expect(cardSets(r)[0].map((c) => c.subtitle)).toEqual(["19,900원 · 에이블리", "39,000원 · 지그재그"]);
+});
+
+test("더 싼 거: 지난 답장의 비슷한 상품 최저가보다 낮은 상한", async () => {
+  const w = setup(sameWorld({ followup: followup({ cheaper: true }) }));
+  await w.engine.handle(mediaReq());
+  w.world.shopping!["베이지 울 하프코트"] = [shopHit("울 하프코트 D", "에이블리", 9900), shopHit("울 하프코트 A", "에이블리", 19900)];
+  const r = await w.engine.handle({ type: "text", userId: "u1", text: "더 싼 거 없어?" });
+  // 상한 19,899원: 무신사(89,000원)는 빠지고, 가격을 모르는 공식몰은 남는다
+  const [sellers, similar] = cardSets(r);
+  expect(sellers.map((c) => c.title)).toEqual(["브랜드A 공식몰"]);
+  expect(similar.map((c) => c.subtitle)).toEqual(["9,900원 · 에이블리"]);
+  expect(r.trace.steps[0].name).toBe("followup");
+  expect(stepCalls(w.llmCalls, "recognize")).toBe(1);
+  expect(w.store.listRecords(1)[0]).toMatchObject({ kind: "followup", text: "더 싼 거 없어?" });
+});
+
+test("비슷한 상품 카드가 없었으면 '더 싼 거'는 판매처 최저가를 기준으로 한다", async () => {
+  const w = setup(sameWorld({ shopping: { "브랜드A 하프코트": [shopHit("브랜드A 하프코트 정품", "무신사", 89000)] }, followup: followup({ cheaper: true }) }));
+  await w.engine.handle(mediaReq());
+  expect(w.store.getConversation("u1", T0)!.lastCardPrices).toEqual([89000]);
+});
+
+test("공유와 함께 말한 색으로 찾는다", async () => {
+  const w = setup({ recognize: recognition([rawItem()], { color: "검정" }), shopping: { "검정 울 하프코트": [shopHit("검정 코트", "무신사", 70000)] } });
+  const r = await w.engine.handle(mediaReq({ text: "검정으로 찾아줘" }));
+  expect(w.calls.shopping).toEqual(["검정 울 하프코트"]);
+  const judgeText = w.llmCalls[1].content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+  expect(judgeText).toContain("원하는 색: 검정");
+  expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)"]);
+});
+
+test("여러 벌: 다른 옷 버튼을 누르면 재분석 없이 그 품목을 찾는다", async () => {
+  const w = setup(sameWorld());
   const r1 = await w.engine.handle(mediaReq());
-  const last = r1.messages.at(-1)!;
-  expect(last).toEqual({ type: "text", text: MSG.others, quickReplies: [{ title: "슬랙스", payload: "item:item2" }] });
+  expect(r1.messages.at(-1)).toEqual({ type: "text", text: MSG.others, quickReplies: [{ title: "슬랙스", payload: "item:item2" }] });
+  w.world.lens = []; // 슬랙스를 잘라 낸 사진으로는 렌즈가 아무것도 못 찾는다고 하자
   const r2 = await w.engine.handle({ type: "button", userId: "u1", payload: "item:item2" });
   expect(stepCalls(w.llmCalls, "recognize")).toBe(1);
-  expect(r2.trace.steps.map((s) => s.name)).toEqual(["gather", "verify", "select", "compose"]);
-  const cards = r2.messages.find((m) => m.type === "cards");
-  expect(cards && cards.type === "cards" && cards.cards[0].title).toBe("[중간] 와이드 슬랙스");
-  // 이제 다른 옷 버튼은 코트다
+  expect(r2.trace.steps.map((s) => s.name)).toEqual(["collect", "judge", "select", "links", "compose"]);
+  expect(cardSets(r2)[0].map((c) => [c.title, c.url])).toEqual([["[중간] 와이드 슬랙스", "https://m.a-bly.com/goods/9"]]);
   expect(r2.messages.at(-1)).toMatchObject({ quickReplies: [{ title: "코트", payload: "item:item1" }] });
   expect(w.store.listRecords(1)[0]).toMatchObject({ kind: "button", targetCategory: "슬랙스" });
 });
 
-test("시나리오 4: 더 싼 거 → 가격 상한이 걸린 결과", async () => {
-  const w = setup({
-    recognize: recognition([rawItem()]),
-    products: { "베이지 울 하프코트": [product("a", { title: "A", price: 39900 }), product("b", { title: "B", price: 89000 }), product("c", { title: "C", price: 19900 })] },
-    followup: { intent: "refine", targetIndex: null, cheaper: true, maxPrice: null, minPrice: null, color: null, queries: null },
-  });
-  // 첫 답장: 19900, 39900, 89000
-  await w.engine.handle(mediaReq());
-  w.world.products!["베이지 울 하프코트"].push(product("d", { title: "D", price: 9900 }));
-  const r = await w.engine.handle({ type: "text", userId: "u1", text: "더 싼 거 없어?" });
-  const cards = r.messages.find((m) => m.type === "cards");
-  expect(cards && cards.type === "cards" && cards.cards.map((c) => c.subtitle)).toEqual(["9,900원 · A몰"]);
-  expect(r.trace.steps.map((s) => s.name)).toEqual(["followup", "gather", "verify", "select", "compose"]);
-  expect(r.trace.models.followup).toBe("fake/followup");
-  expect(w.store.listRecords(1)[0]).toMatchObject({ kind: "followup", text: "더 싼 거 없어?" });
-});
-
-test("공유와 함께 온 가격 조건을 적용한다", async () => {
-  const w = setup({ recognize: recognition([rawItem()], { maxPrice: 50000 }), products: coatProducts });
-  const r = await w.engine.handle(mediaReq({ text: "5만 원 이하로" }));
-  const cards = r.messages.find((m) => m.type === "cards");
-  expect(cards && cards.type === "cards" && cards.cards.map((c) => c.subtitle)).toEqual(["39,900원 · A몰"]);
-});
-
 test("후속 요청이 무관한 말이면 사용법 안내", async () => {
-  const w = setup({
-    recognize: recognition([rawItem()]), products: coatProducts,
-    followup: { intent: "unrelated", targetIndex: null, cheaper: false, maxPrice: null, minPrice: null, color: null, queries: null },
-  });
+  const w = setup(sameWorld({ followup: followup({ intent: "unrelated" }) }));
   await w.engine.handle(mediaReq());
-  const r = await w.engine.handle({ type: "text", userId: "u1", text: "오늘 날씨 어때?" });
-  expect(texts(r)).toEqual([MSG.ack, MSG.help]);
+  expect(texts(await w.engine.handle({ type: "text", userId: "u1", text: "오늘 날씨 어때?" }))).toEqual([MSG.ack, MSG.help]);
 });
 
-test("시나리오 6: 옷 없음", async () => {
-  const w = setup({ recognize: recognition([]) });
-  const r = await w.engine.handle(mediaReq());
+test("영상에서 지목한 물건을 못 찾으면 12장으로 다시 본다", async () => {
+  const w = setup({
+    recognize: (call: number) =>
+      call === 0
+        ? recognition([rawItem()], { userNamedItem: true, userTargetIndex: null })
+        : recognition([rawItem(), rawItem({ label: "팔찌", category: "팔찌", queries: ["실버 체인 팔찌"] })], { userNamedItem: true, userTargetIndex: 1 }),
+    shopping: { "실버 체인 팔찌": [shopHit("체인 팔찌", "무신사", 29000)] },
+  });
+  const r = await w.engine.handle(mediaReq({ media: { kind: "video", path: video }, text: "팔찌 찾아줘" }));
+  const recognizeCalls = w.llmCalls.filter((c) => c.step === "recognize");
+  expect(recognizeCalls.map(images)).toEqual([6, 12]);
+  expect(r.trace.recognition?.items.find((i) => i.id === r.trace.recognition?.targetId)?.category).toBe("팔찌");
+  expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)", MSG.others]);
+  expect(r.trace.steps.map((s) => s.name).slice(0, 4)).toEqual(["frames", "recognize", "frames", "recognize"]);
+  expect(r.trace.costKrw).toBeGreaterThanOrEqual(30);
+});
+
+test("다시 봐도 없으면 옷 없음", async () => {
+  const w = setup({ recognize: recognition([rawItem()], { userNamedItem: true, userTargetIndex: null }) });
+  const r = await w.engine.handle(mediaReq({ media: { kind: "video", path: video }, text: "팔찌 찾아줘" }));
   expect(texts(r)).toEqual([MSG.ack, MSG.noItems]);
+  expect(stepCalls(w.llmCalls, "recognize")).toBe(2);
+  expect(w.calls.shopping).toEqual([]);
+});
+
+test("이미지에서는 지목한 물건을 못 찾아도 다시 보지 않고 가장 눈에 띄는 물건을 찾는다", async () => {
+  const w = setup({ recognize: recognition([rawItem()], { userNamedItem: true, userTargetIndex: null }), shopping: { "베이지 울 하프코트": [shopHit("A", "무신사", 50000)] } });
+  const r = await w.engine.handle(mediaReq({ text: "팔찌 찾아줘" }));
+  expect(stepCalls(w.llmCalls, "recognize")).toBe(1);
+  expect(texts(r)[1]).toBe(MSG.similarOnly);
+});
+
+test("옷 없음", async () => {
+  const w = setup({ recognize: recognition([]) });
+  expect(texts(await w.engine.handle(mediaReq()))).toEqual([MSG.ack, MSG.noItems]);
   expect(w.store.getConversation("u1", T0)).toBeNull();
 });
 
-test("시나리오 6: 결과 없음", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), products: {} });
-  const r = await w.engine.handle(mediaReq());
-  expect(texts(r)).toEqual([MSG.ack, MSG.noResults]);
-  expect(r.trace.steps.map((s) => s.name)).toEqual(["frames", "recognize", "gather", "select", "compose"]);
-});
-
-test("모든 후보가 무관하면 결과 없음", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts, verdicts: { "울 하프코트 A": "unrelated", "울 하프코트 B": "unrelated" } });
-  expect(texts(await w.engine.handle(mediaReq()))).toEqual([MSG.ack, MSG.noResults]);
-});
-
-test("브랜드와 상품명은 알지만 후보가 없으면 이름만 알려 준다", async () => {
-  const w = setup({ recognize: recognition([rawItem({ brand: "브랜드A", productName: "하프코트", brandSource: "caption" })]), products: {} });
-  const r = await w.engine.handle(mediaReq());
-  expect(texts(r)).toEqual([MSG.ack, "이 옷은 브랜드A의 하프코트예요. 지금 살 수 있는 곳은 못 찾았어요."]);
-});
-
-test("시나리오 7: 공유물 없이 글만", async () => {
+test("공유물 없이 글만", async () => {
   const w = setup({});
   const r = await w.engine.handle({ type: "text", userId: "u1", text: "안녕" });
   expect(texts(r)).toEqual([MSG.help]);
@@ -210,9 +371,11 @@ test("시나리오 7: 공유물 없이 글만", async () => {
   expect(w.store.listRecords(1)[0].kind).toBe("help");
 });
 
-test("기억이 만료된 뒤의 글과 버튼은 사용법 안내", async () => {
-  const w = setup({ recognize: coatAndSlacks, products: coatProducts });
+test("기억이 만료된 뒤의 글과 버튼, 모르는 버튼은 사용법 안내", async () => {
+  const w = setup(sameWorld());
   await w.engine.handle(mediaReq());
+  expect(texts(await w.engine.handle({ type: "button", userId: "u1", payload: "item:item99" }))).toEqual([MSG.help]);
+  expect(texts(await w.engine.handle({ type: "button", userId: "u1", payload: "something-else" }))).toEqual([MSG.help]);
   w.advance(25 * 3600_000);
   const before = w.llmCalls.length;
   expect(texts(await w.engine.handle({ type: "text", userId: "u1", text: "더 싼 거" }))).toEqual([MSG.help]);
@@ -220,63 +383,71 @@ test("기억이 만료된 뒤의 글과 버튼은 사용법 안내", async () =>
   expect(w.llmCalls.length).toBe(before);
 });
 
-test("모르는 품목 버튼과 형식이 다른 버튼은 사용법 안내", async () => {
-  const w = setup({ recognize: coatAndSlacks, products: coatProducts });
-  await w.engine.handle(mediaReq());
-  expect(texts(await w.engine.handle({ type: "button", userId: "u1", payload: "item:item99" }))).toEqual([MSG.help]);
-  expect(texts(await w.engine.handle({ type: "button", userId: "u1", payload: "something-else" }))).toEqual([MSG.help]);
-});
-
-test("깨진 이미지는 볼 수 없는 콘텐츠", async () => {
+test("깨진 이미지와 영상이 아닌 파일은 볼 수 없는 콘텐츠", async () => {
   const w = setup({ recognize: recognition([rawItem()]) });
   const r = await w.engine.handle(mediaReq({ media: { kind: "image", data: Buffer.from("not an image") } }));
   expect(texts(r)).toEqual([MSG.ack, MSG.unsupported]);
   expect(r.trace.error).toBeNull();
+  expect(r.trace.warnings.join("\n")).toMatch(/이미지를 읽을 수 없습니다/);
+  const bogus = join(w.dir, "bogus.mp4");
+  writeFileSync(bogus, "this is not a video");
+  expect(texts(await w.engine.handle(mediaReq({ media: { kind: "video", path: bogus } })))).toEqual([MSG.ack, MSG.unsupported]);
   expect(w.llmCalls).toHaveLength(0);
 });
 
-test("영상이 아닌 파일을 영상으로 올림", async () => {
-  const w = setup({ recognize: recognition([rawItem()]) });
-  const bogus = join(w.dir, "bogus.mp4");
-  writeFileSync(bogus, "this is not a video");
-  const r = await w.engine.handle(mediaReq({ media: { kind: "video", path: bogus } }));
-  expect(texts(r)).toEqual([MSG.ack, MSG.unsupported]);
+test("ffmpeg를 실행할 수 없으면 콘텐츠 탓을 하지 않고 오류로 알린다", async () => {
+  const w = setup({ recognize: recognition([rawItem()]), env: { FFMPEG_PATH: "/nonexistent/ffmpeg" } });
+  const r = await w.engine.handle(mediaReq({ media: { kind: "video", path: video } }));
+  expect(texts(r)).toEqual([MSG.ack, MSG.error]);
+  expect(r.trace.error).toMatch(/ffmpeg/);
 });
 
 test("unsupported 요청", async () => {
   const w = setup({});
-  const r = await w.engine.handle({ type: "unsupported", userId: "u1" });
-  expect(texts(r)).toEqual([MSG.unsupported]);
+  expect(texts(await w.engine.handle({ type: "unsupported", userId: "u1" }))).toEqual([MSG.unsupported]);
   expect(w.store.listRecords(1)[0].kind).toBe("unsupported");
 });
 
 test("하루 한도", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts, dailyLimit: 2 });
+  const w = setup(sameWorld({ dailyLimit: 2 }));
   await w.engine.handle(mediaReq());
   await w.engine.handle(mediaReq());
   const before = w.llmCalls.length;
-  const r = await w.engine.handle(mediaReq());
-  expect(texts(r)).toEqual([MSG.dailyLimit]);
+  expect(texts(await w.engine.handle(mediaReq()))).toEqual([MSG.dailyLimit]);
   expect(w.llmCalls.length).toBe(before);
-  // 다른 사용자는 영향 없음
   expect(texts(await w.engine.handle(mediaReq({ userId: "u2" })))[0]).toBe(MSG.ack);
-  // 다음 날은 다시 된다
   w.advance(24 * 3600_000);
   expect(texts(await w.engine.handle(mediaReq()))[0]).toBe(MSG.ack);
 });
 
-test("시간 초과", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts, llmDelayMs: 300, timeoutMs: 50 });
+test("시간 초과: 오류 문구, 취소 신호, 늦은 작업은 아무것도 건드리지 않는다", async () => {
+  const w = setup(sameWorld({ llmDelayMs: 600, timeoutMs: 200 }));
   const sent: OutMessage[] = [];
-  const r = await w.engine.handle(mediaReq(), { send: async (m) => { sent.push(m); } });
-  expect(texts(r)).toEqual([MSG.ack, MSG.error]);
-  expect(r.trace.error).toMatch(/시간 초과/);
-  // 늦게 끝난 작업이 메시지를 더 보내지 않는다
-  await new Promise((res) => setTimeout(res, 500));
+  const a = await w.engine.handle(mediaReq(), { send: async (m) => { sent.push(m); } });
+  expect(texts(a)).toEqual([MSG.ack, MSG.error]);
+  expect(a.trace.error).toMatch(/시간 초과/);
+  expect(w.llmCalls[0].signal?.aborted).toBe(true);
+  // 사용자가 다시 공유한다 (이번에는 빨리 끝난다)
+  w.world.llmDelayMs = 0;
+  w.world.recognize = recognition([slacks]);
+  w.world.lens = [];
+  const b = await w.engine.handle(mediaReq());
+  expect(texts(b)[1]).toBe(MSG.similarOnly);
+  await new Promise((res) => setTimeout(res, 900)); // A의 늦은 작업이 끝날 시간
   expect(sent).toHaveLength(2);
+  expect(w.store.getConversation("u1", T0)!.requestId).toBe("req2");
+  expect(stepCalls(w.llmCalls, "verify")).toBe(1);
+  expect(a.trace.answer).toBeNull();
+  expect(a.trace.costKrw).toBe(0);
 });
 
-test("llm 출력 오류와 API 오류는 오류 문구", async () => {
+test("정상 처리에서는 취소 신호가 꺼진 채로 전달된다", async () => {
+  const w = setup(sameWorld());
+  await w.engine.handle(mediaReq());
+  expect(w.llmCalls.map((c) => c.signal?.aborted)).toEqual([false, false]);
+});
+
+test("AI 오류는 오류 문구", async () => {
   const w = setup({ recognize: recognition([rawItem()]), llmError: new LlmOutputError("형식 오류") });
   const r = await w.engine.handle(mediaReq());
   expect(texts(r)).toEqual([MSG.ack, MSG.error]);
@@ -287,24 +458,31 @@ test("llm 출력 오류와 API 오류는 오류 문구", async () => {
 test("범위 밖 물건은 안내가 붙고 기록에 scope out", async () => {
   const w = setup({
     recognize: recognition([rawItem({ label: "소파", category: "소파", scope: "out", queries: ["패브릭 소파"] })]),
-    products: { "패브릭 소파": [product("sofa", { title: "패브릭 3인 소파", price: 450000 })] },
+    shopping: { "패브릭 소파": [shopHit("패브릭 3인 소파", "오늘의집", 450000)] },
   });
   const r = await w.engine.handle(mediaReq());
   expect(texts(r)[1]).toBe(`${MSG.similarOnly}\n${MSG.outOfScope}`);
   expect(w.store.listRecords(1)[0]).toMatchObject({ targetCategory: "소파", targetScope: "out" });
 });
 
-test("제휴 변환기가 있으면 링크가 바뀌고 고지가 붙는다", async () => {
-  const converter: LinkConverter = { name: "all", disclosure: "general", matches: () => true, convert: async (url) => `${url}?aff=1` };
-  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts, converters: [converter] });
+test("영역이 불확실한 품목은 렌즈에 보내지 않는다", async () => {
+  const w = setup(sameWorld({ recognize: recognition([rawItem({ box: { x: 0.5, y: 0.5, w: 0, h: 0.2 } })]) }));
   const r = await w.engine.handle(mediaReq());
-  expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)", MSG.disclosureGeneral]);
-  const cards = r.messages[2].type === "cards" ? r.messages[2].cards : [];
-  expect(cards[0].url).toBe("https://shop.example/a?aff=1");
+  expect(w.calls.lens).toEqual([]);
+  expect(w.calls.published).toEqual([]);
+  expect(r.trace.warnings.join("\n")).toMatch(/불확실/);
+});
+
+test("제휴 변환기는 판매처 이름으로 맞추고 고지가 붙는다", async () => {
+  const converter: LinkConverter = { name: "musinsa", disclosure: "general", matches: (seller) => seller.includes("무신사"), convert: async (url) => `${url}?aff=1` };
+  const w = setup(sameWorld({ converters: [converter] }));
+  const r = await w.engine.handle(mediaReq());
+  expect(cardSets(r)[0].map((c) => c.url)).toEqual(["https://www.musinsa.com/products/1?aff=1", "https://brand-a.example/p/1"]);
+  expect(texts(r)).toContain(MSG.disclosureGeneral);
 });
 
 test("opts.llm을 주면 그 요청만 그 llm을 쓴다", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts });
+  const w = setup(sameWorld());
   const other: Llm = { call: async () => { throw new Error("다른 llm이 불렸다"); } };
   const r = await w.engine.handle(mediaReq(), { llm: other });
   expect(r.trace.error).toBe("다른 llm이 불렸다");
@@ -312,93 +490,8 @@ test("opts.llm을 주면 그 요청만 그 llm을 쓴다", async () => {
 });
 
 test("send가 실패해도 처리는 끝까지 간다", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts });
+  const w = setup(sameWorld());
   const r = await w.engine.handle(mediaReq(), { send: async () => { throw new Error("전송 실패"); } });
-  expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)"]);
+  expect(texts(r)).toHaveLength(6);
   expect(r.trace.warnings.some((x) => x.includes("전송 실패"))).toBe(true);
-});
-
-test("시간 초과된 요청의 늦은 작업이 새 요청의 기억을 덮어쓰지 않는다", async () => {
-  const w = setup({ recognize: coatAndSlacks, products: coatProducts, llmDelayMs: 600, timeoutMs: 200 });
-  const a = await w.engine.handle(mediaReq());
-  expect(texts(a)).toEqual([MSG.ack, MSG.error]);
-  // 사용자가 다시 공유한다 (이번에는 빨리 끝난다)
-  w.world.llmDelayMs = 0;
-  w.world.recognize = recognition([rawItem({ label: "슬랙스", category: "슬랙스", queries: ["그레이 와이드 슬랙스"] })]);
-  const b = await w.engine.handle(mediaReq());
-  expect(texts(b)[1]).toBe(MSG.similarOnly);
-  await new Promise((res) => setTimeout(res, 900)); // A의 늦은 작업이 끝날 시간
-  const state = w.store.getConversation("u1", T0)!;
-  expect(state.requestId).toBe("req2");
-  expect(state.recognition.items[0].category).toBe("슬랙스");
-  // A는 멈췄다: 검증 호출은 B의 한 번뿐이고, A의 결과와 비용은 그대로다
-  expect(stepCalls(w.llmCalls, "verify")).toBe(1);
-  expect(a.trace.outcome).toBeNull();
-  expect(a.trace.costKrw).toBe(0);
-  expect(a.trace.recognition).toBeNull();
-});
-
-test("시간 초과되면 진행 중인 AI 호출에 취소 신호를 보낸다", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts, llmDelayMs: 400, timeoutMs: 100 });
-  await w.engine.handle(mediaReq());
-  expect(w.llmCalls[0].signal?.aborted).toBe(true);
-});
-
-test("정상 처리에서는 취소 신호가 꺼진 채로 전달된다", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), products: coatProducts });
-  await w.engine.handle(mediaReq());
-  expect(w.llmCalls.map((c) => c.signal?.aborted)).toEqual([false, false]);
-});
-
-const brandedCoat = recognition([rawItem({ brand: "브랜드A", productName: "하프코트", brandSource: "caption" })], { maxPrice: 50000 });
-
-test("가격 상한 때문에 같은 상품이 빠졌으면 '살 곳을 못 찾았다'고 하지 않는다", async () => {
-  const w = setup({ recognize: brandedCoat, products: coatProducts, verdicts: { "브랜드A 하프코트": "same" } });
-  const r = await w.engine.handle(mediaReq({ text: "5만 원 이하로" }));
-  expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)"]);
-});
-
-test("가격 상한 아래에 아무것도 없으면 결과 없음", async () => {
-  const w = setup({ recognize: brandedCoat, products: { "브랜드A 하프코트": coatProducts["브랜드A 하프코트"] }, verdicts: { "브랜드A 하프코트": "same" } });
-  const r = await w.engine.handle(mediaReq({ text: "5만 원 이하로" }));
-  expect(texts(r)).toEqual([MSG.ack, MSG.noResults]);
-});
-
-test("같은 상품을 보여 준 뒤 '더 싼 거'에도 '살 곳을 못 찾았다'고 하지 않는다", async () => {
-  const w = setup({
-    recognize: recognition([rawItem({ brand: "브랜드A", productName: "하프코트", brandSource: "caption" })]),
-    products: { "브랜드A 하프코트": coatProducts["브랜드A 하프코트"] },
-    verdicts: { "브랜드A 하프코트": "same" },
-    followup: { intent: "refine", targetIndex: null, cheaper: true, maxPrice: null, minPrice: null, color: null, queries: null },
-  });
-  expect(texts(await w.engine.handle(mediaReq()))[1]).toBe(MSG.same);
-  const r = await w.engine.handle({ type: "text", userId: "u1", text: "더 싼 거 없어?" });
-  expect(texts(r)).toEqual([MSG.ack, MSG.noResults]);
-});
-
-test("공유와 함께 말한 색으로 찾는다", async () => {
-  const w = setup({
-    recognize: recognition([rawItem()], { color: "검정" }),
-    products: { "검정 울 하프코트": [product("k", { title: "검정 울 하프코트", price: 70000 })] },
-  });
-  const r = await w.engine.handle(mediaReq({ text: "검정으로 찾아줘" }));
-  expect(w.searches.map((s) => s.query)).toEqual(["검정 울 하프코트"]);
-  const verifyText = w.llmCalls[1].content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
-  expect(verifyText).toContain("원하는 색: 검정");
-  expect(texts(r)).toEqual([MSG.ack, MSG.similarOnly, "(cards)"]);
-});
-
-test("ffmpeg를 실행할 수 없으면 콘텐츠 탓을 하지 않고 오류로 알린다", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), env: { FFMPEG_PATH: "/nonexistent/ffmpeg" } });
-  const video = join(w.dir, "clip.mp4");
-  writeFileSync(video, "anything");
-  const r = await w.engine.handle(mediaReq({ media: { kind: "video", path: video } }));
-  expect(texts(r)).toEqual([MSG.ack, MSG.error]);
-  expect(r.trace.error).toMatch(/ffmpeg/);
-});
-
-test("읽을 수 없는 콘텐츠의 이유를 경고에 남긴다", async () => {
-  const w = setup({});
-  const r = await w.engine.handle(mediaReq({ media: { kind: "image", data: Buffer.from("not an image") } }));
-  expect(r.trace.warnings.join("\n")).toMatch(/이미지를 읽을 수 없습니다/);
 });

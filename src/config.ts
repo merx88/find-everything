@@ -11,12 +11,6 @@ export interface Config {
   serperBase: string;
   /** Serper 크레딧 하나의 원화 값 (비용 추정용) */
   serperKrwPerCredit: number;
-  naverClientId: string | null;
-  naverClientSecret: string | null;
-  naverApiBase: string;
-  imageSearch: "none" | "vision" | "lens";
-  googleVisionApiKey: string | null;
-  serpApiKey: string | null;
   publicBaseUrl: string | null;
   dailyLimit: number;
   verifyMax: number;
@@ -31,7 +25,6 @@ export interface Config {
   /** AI 응답 최대 토큰 (추론 토큰 포함) */
   maxTokens: number;
   krwPerUsd: number;
-  lensCostKrw: number;
   ffmpegPath: string;
 }
 
@@ -71,12 +64,6 @@ export function loadConfig(env: Env): Config {
     serperApiKey: str("SERPER_API_KEY"),
     serperBase: (str("SERPER_BASE") ?? "https://google.serper.dev").replace(/\/+$/, ""),
     serperKrwPerCredit: num("FE_SERPER_KRW_PER_CREDIT", 1.4, 0),
-    naverClientId: str("NAVER_CLIENT_ID"),
-    naverClientSecret: str("NAVER_CLIENT_SECRET"),
-    naverApiBase: (str("NAVER_API_BASE") ?? "https://openapi.naver.com").replace(/\/+$/, ""),
-    imageSearch: oneOf("FE_IMAGE_SEARCH", ["none", "vision", "lens"] as const) ?? "none",
-    googleVisionApiKey: str("GOOGLE_VISION_API_KEY"),
-    serpApiKey: str("SERPAPI_KEY"),
     publicBaseUrl: str("PUBLIC_BASE_URL")?.replace(/\/+$/, "") ?? null,
     dailyLimit: num("FE_DAILY_LIMIT", 30, 1),
     verifyMax: num("FE_VERIFY_MAX", 18, 1),
@@ -88,7 +75,6 @@ export function loadConfig(env: Env): Config {
     publicPort: num("FE_PUBLIC_PORT", 3001, 1),
     maxTokens: num("FE_MAX_TOKENS", 8000, 1),
     krwPerUsd: num("FE_KRW_PER_USD", 1400, 0),
-    lensCostKrw: num("FE_LENS_COST_KRW", 20, 0),
     ffmpegPath: str("FFMPEG_PATH") ?? "ffmpeg",
   };
 }
