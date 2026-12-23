@@ -2,14 +2,23 @@ import type { Config } from "../config.js";
 import type { LensHit, SearchProvider, SearchResult, ShoppingHit, WebHit } from "../types.js";
 import { stripHtml } from "./text.js";
 
-/** "₩89,000"이나 "89,000원"만 원화 가격으로 읽는다. 그 밖(달러 등)은 가격을 모르는 것으로 본다 */
+const WON_NUMBER = "((?:[0-9]{1,3}(?:,[0-9]{3})+)|[0-9]+)";
+const WON_PATTERNS = [new RegExp(`^₩\\s?${WON_NUMBER}$`), new RegExp(`^${WON_NUMBER}\\s?원$`)];
+
+/**
+ * "₩89,000"이나 "89,000원"처럼 정확한 원화 표기만 가격으로 읽는다.
+ * 달러, 소수점, 범위("₩89,000 ~ ₩120,000"), "12만원" 같은 표기는 잘못 읽을 수 있으므로 가격을 모르는 것으로 본다.
+ */
 export function parseWon(text: unknown): number | null {
   if (typeof text !== "string") return null;
   const t = text.trim();
-  if (!t.startsWith("₩") && !t.endsWith("원")) return null;
-  const digits = t.replace(/[^0-9]/g, "");
-  const n = digits ? Number(digits) : NaN;
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
+  for (const pattern of WON_PATTERNS) {
+    const m = pattern.exec(t);
+    if (!m) continue;
+    const n = Number(m[1].replace(/,/g, ""));
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  return null;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);

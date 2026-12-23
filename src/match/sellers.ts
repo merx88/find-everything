@@ -16,31 +16,44 @@ export interface SellerDraft {
 }
 
 export interface SellerPick {
+  /** 순서대로 정렬한 판매처. 상한(5곳)은 링크를 확정한 뒤에 적용한다 */
   sellers: SellerDraft[];
   /** 보여 주는 판매처가 원본과 같은 색인가 */
   sameColor: boolean;
   /** 같은 상품을 파는 곳은 있었지만 가격 조건 때문에 모두 빠졌다 */
   hiddenByPrice: boolean;
-  /** "같은 상품의 가격": 국내 일반 판매처의 가장 싼 가격. 리셀이나 해외 가격만 알면 null */
-  basePrice: number | null;
 }
 
-const MAX_SELLERS = 5;
+export const MAX_SELLERS = 5;
 
 const words = (s: string) => s.toLowerCase().split(/[^0-9a-z가-힣]+/).filter(Boolean);
 
-/** 제목이 그 상품의 것인가: 상품명 낱말의 절반 이상이 제목에 들어 있어야 한다 */
+/** 제목이 그 상품의 것인가: 상품명 낱말이 모두 제목에 들어 있어야 한다 */
 export function titleMatchesProduct(title: string, identified: Identified): boolean {
   const nameWords = words(identified.productName);
   if (nameWords.length === 0) return false;
   const compactTitle = title.toLowerCase().replace(/\s+/g, "");
-  const hits = nameWords.filter((w) => compactTitle.includes(w)).length;
-  return hits * 2 >= nameWords.length;
+  return nameWords.every((w) => compactTitle.includes(w));
+}
+
+/**
+ * 판정을 거치지 않은 쇼핑 결과에서 그 판매처의 가격을 고른다.
+ * 가장 싼 값이 아니라 제목에 군더더기가 가장 적은 결과의 가격을 쓴다(키즈, 미니 같은 다른 상품의 가격이 붙지 않게).
+ */
+export function bestPrice(hits: ShoppingHit[], sellerName: string, identified: Identified): number | null {
+  const matches = hits.filter((h) => sameSeller(h.seller, sellerName) && titleMatchesProduct(h.title, identified));
+  if (matches.length === 0) return null;
+  return [...matches].sort((a, b) => words(a.title).length - words(b.title).length || a.price - b.price)[0].price;
+}
+
+/** "같은 상품의 가격": 보여 주는 판매처 중 국내 일반 판매처의 가장 싼 가격. 리셀이나 해외 가격만 알면 null */
+export function basePriceOf(sellers: { price: number | null; kind: "store" | "resale"; overseas: boolean }[]): number | null {
+  return min(sellers.flatMap((s) => (s.price !== null && s.kind === "store" && !s.overseas ? [s.price] : [])));
 }
 
 const min = (values: number[]): number | null => (values.length > 0 ? Math.min(...values) : null);
 
-/** 같은 상품으로 판정된 후보를 판매처별로 묶어 최대 5곳을 고른다 */
+/** 같은 상품으로 판정된 후보를 판매처별로 묶어 순서대로 늘어놓는다 */
 export function buildSellers(
   judged: JudgedListing[],
   extraPrices: ShoppingHit[],
@@ -49,7 +62,7 @@ export function buildSellers(
   brand: string | null,
 ): SellerPick {
   let eligible = judged.filter((j) => j.verdict === "same" && (j.pageKind === "store" || j.pageKind === "resale"));
-  if (eligible.length === 0) return { sellers: [], sameColor: true, hiddenByPrice: false, basePrice: null };
+  if (eligible.length === 0) return { sellers: [], sameColor: true, hiddenByPrice: false };
 
   const sameColor = eligible.some((j) => j.sameColor);
   if (sameColor) eligible = eligible.filter((j) => j.sameColor);
@@ -66,9 +79,7 @@ export function buildSellers(
     const head = group[0];
     const name = head.seller;
     let price = min(group.flatMap((l) => (l.price !== null ? [l.price] : [])));
-    if (price === null && identified) {
-      price = min(extraPrices.filter((h) => sameSeller(h.seller, name) && titleMatchesProduct(h.title, identified)).map((h) => h.price));
-    }
+    if (price === null && identified) price = bestPrice(extraPrices, name, identified);
     return {
       name,
       link: group.find((l) => l.link)?.link ?? null,
@@ -95,8 +106,5 @@ export function buildSellers(
       Number(a.price === null) - Number(b.price === null) ||
       (a.price ?? 0) - (b.price ?? 0),
   );
-  sellers = sellers.slice(0, MAX_SELLERS);
-
-  const basePrice = min(sellers.flatMap((s) => (s.price !== null && s.kind === "store" && !s.overseas ? [s.price] : [])));
-  return { sellers, sameColor, hiddenByPrice, basePrice };
+  return { sellers, sameColor, hiddenByPrice };
 }

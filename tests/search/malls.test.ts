@@ -76,3 +76,45 @@ test("해외 직구 낱말", () => {
   expect(isOverseasListing({ title: "코트", seller: "구매대행몰" })).toBe(true);
   expect(isOverseasListing({ title: "코트", seller: "무신사" })).toBe(false);
 });
+
+test("중고 규칙: 판매처 이름의 USED도 잡고, 비슷한 낱말은 잡지 않는다", () => {
+  expect(isUsedSeller({ title: "맨투맨", seller: "무신사 USED" })).toBe(true);
+  expect(isUsedSeller({ title: "Unused 새상품 맨투맨", seller: "A" })).toBe(false);
+  expect(isUsedSeller({ title: "Mused 로고 티셔츠", seller: "A" })).toBe(false);
+  expect(isUsedSeller({ title: "중고등학생 교복 가디건", seller: "A" })).toBe(false);
+  expect(isUsedSeller({ title: "맨투맨", seller: "중고명품 A" })).toBe(true);
+});
+
+test("리셀 규칙: 크림은 이름이 정확히 크림일 때만", () => {
+  expect(isResaleSeller("크림")).toBe(true);
+  expect(isResaleSeller("크림치즈마켓")).toBe(false);
+  expect(isResaleSeller("KREAM (크림)")).toBe(true);
+});
+
+test("판매처 이름 맞추기: 한글과 영문 표기를 같은 곳으로 본다", () => {
+  expect(sameSeller("W Concept", "W컨셉")).toBe(true);
+  expect(sameSeller("Musinsa", "무신사 스토어")).toBe(true);
+  expect(sameSeller("ABLY", "에이블리")).toBe(true);
+  expect(sameSeller("Coupang", "쿠팡")).toBe(true);
+  expect(sameSeller("KREAM", "크림")).toBe(true);
+});
+
+test("판매처 이름 맞추기: 짧은 조각이 겹친다고 같은 곳으로 보지 않는다", () => {
+  expect(sameSeller("On", "Amazon.com")).toBe(false);
+  expect(sameSeller("GU", "Gucci")).toBe(false);
+  expect(sameSeller("COS", "Costco")).toBe(false);
+  expect(sameSeller("크림", "크림치즈마켓")).toBe(false);
+  expect(sameSeller("무신사", "29CM")).toBe(false);
+  expect(sameSeller("하이버", "하이버샵")).toBe(true);
+  expect(sameSeller("adidas", "adidas online store")).toBe(true);
+});
+
+test("사이트 맞추기: 이름의 일부가 주소 어딘가에 들어 있다고 그 판매처 사이트로 보지 않는다", () => {
+  expect(hostMatchesSeller("www.facebook.com", "The North Face")).toBe(false);
+  expect(hostMatchesSeller("www.thehandsome.com", "The North Face")).toBe(false);
+  expect(hostMatchesSeller("news.naver.com", "New Balance")).toBe(false);
+  expect(hostMatchesSeller("www.thenorthfacekorea.co.kr", "The North Face")).toBe(true);
+  expect(hostMatchesSeller("www.newbalance.com", "New Balance")).toBe(true);
+  expect(hostMatchesSeller("keepice.co.kr", "keepice.co.kr")).toBe(true);
+  expect(hostMatchesSeller("www.amazon.com", "On")).toBe(false);
+});

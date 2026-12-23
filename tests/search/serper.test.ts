@@ -100,3 +100,13 @@ test("SERPER_BASE를 따른다", async () => {
   await createSerperProvider(loadConfig({ SERPER_API_KEY: "k", SERPER_BASE: "http://localhost:9" }), f).web("q");
   expect(sent(f).url).toBe("http://localhost:9/search");
 });
+
+test("parseWon은 정확한 원화 표기만 읽는다", () => {
+  expect(parseWon("₩ 89,000")).toBe(89000);
+  expect(parseWon("89000원")).toBe(89000);
+  expect(parseWon("₩89,000.00")).toBeNull();
+  expect(parseWon("12만원")).toBeNull();
+  expect(parseWon("₩89,000 ~ ₩120,000")).toBeNull();
+  expect(parseWon("₩89,00")).toBeNull();
+  expect(parseWon("약 89,000원")).toBeNull();
+});

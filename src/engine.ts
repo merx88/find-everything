@@ -6,7 +6,7 @@ import type { Llm } from "./llm/client.js";
 import { extractFrames } from "./media/frames.js";
 import { cropBox, normalizeImage, UnreadableMediaError } from "./media/image.js";
 import { judge, type ImageFetcher } from "./match/judge.js";
-import { buildSellers } from "./match/sellers.js";
+import { basePriceOf, buildSellers, MAX_SELLERS } from "./match/sellers.js";
 import { pickSimilar } from "./match/similar.js";
 import { recognize } from "./recognize/recognize.js";
 import { composeAnswer } from "./reply/answer.js";
@@ -166,45 +166,47 @@ export function createEngine(deps: EngineDeps): Engine {
         });
       }
 
-      const picked = await timed("select", () => {
-        const sellerPick = buildSellers(trace.judged, extraPrices, identified, state.constraints, item.brand);
-        return { sellerPick, similarPick: pickSimilar(trace.judged, sellerPick.basePrice, state.constraints, Boolean(color)) };
-      });
+      const sellerPick = await timed("select", () =>
+        buildSellers(trace.judged, [...collected.priceHits, ...extraPrices], identified, state.constraints, item.brand),
+      );
 
       // 쇼핑 검색 결과에는 판매처 직접 링크가 없으므로 웹 검색으로 찾는다
-      const { sellers, similar } = await timed("links", async () => {
-        const drafts = picked.sellerPick.sellers;
+      const { sellers, similar, similarAllCheaper } = await timed("links", async () => {
+        const drafts = sellerPick.sellers;
         const lookups = drafts.filter((d) => d.link === null).slice(0, MAX_SELLER_LINK_LOOKUPS);
-        const cards = picked.similarPick.cards;
-        const found = await findDirectLinks(
-          [...lookups.map((d) => ({ title: d.title, seller: d.name })), ...cards.map((c) => ({ title: c.listing.title, seller: c.listing.seller }))],
-          deps.search,
-        );
-        trace.warnings.push(...found.warnings);
-        addCredits(found.credits);
+        const sellerLinks = await findDirectLinks(lookups.map((d) => ({ title: d.title, seller: d.name })), deps.search);
+        trace.warnings.push(...sellerLinks.warnings);
+        addCredits(sellerLinks.credits);
 
-        const sellerList: Seller[] = [];
+        const linked: Seller[] = [];
         for (const d of drafts) {
-          const lookedUp = lookups.includes(d) ? found.links[lookups.indexOf(d)] : null;
+          const lookedUp = lookups.includes(d) ? sellerLinks.links[lookups.indexOf(d)] : null;
           const direct = d.link ?? lookedUp;
           const link = direct ?? d.googleLink;
           if (!link) continue; // 링크가 하나도 없는 판매처는 보여 줄 수 없다
-          sellerList.push({ name: d.name, link, direct: direct !== null, price: d.price, imageUrl: d.imageUrl, kind: d.kind, overseas: d.overseas });
+          linked.push({ name: d.name, link, direct: direct !== null, price: d.price, imageUrl: d.imageUrl, kind: d.kind, overseas: d.overseas });
         }
+        const sellerList = linked.slice(0, MAX_SELLERS);
+
+        // "더 저렴하게"의 기준은 실제로 보여 주는 판매처의 가격이다
+        const similarPick = pickSimilar(trace.judged, basePriceOf(sellerList), state.constraints, Boolean(color));
+        const similarLinks = await findDirectLinks(similarPick.cards.map((c) => ({ title: c.listing.title, seller: c.listing.seller })), deps.search);
+        trace.warnings.push(...similarLinks.warnings);
+        addCredits(similarLinks.credits);
         const similarList: SimilarCard[] = [];
-        cards.forEach((c, i) => {
-          const link = found.links[lookups.length + i] ?? c.listing.googleLink;
+        similarPick.cards.forEach((c, i) => {
+          const link = similarLinks.links[i] ?? c.listing.googleLink;
           if (!link) return;
           similarList.push({ label: c.label, title: c.listing.title, seller: c.listing.seller, price: c.listing.price!, imageUrl: c.listing.imageUrl, link });
         });
-        return { sellers: sellerList, similar: similarList };
+        return { sellers: sellerList, similar: similarList, similarAllCheaper: similarPick.allCheaper };
       });
 
       const finalSellers = await applyConverters(sellers, (s) => s.name, deps.converters);
       const finalSimilar = await applyConverters(similar, (c) => c.seller, deps.converters);
       guard();
 
-      const hiddenByPrice = picked.sellerPick.hiddenByPrice;
+      const hiddenByPrice = sellerPick.hiddenByPrice;
       const answer: Answer =
         finalSellers.length === 0 && finalSimilar.length === 0 && !identified && !hiddenByPrice
           ? { kind: "no_results" }
@@ -212,10 +214,10 @@ export function createEngine(deps: EngineDeps): Engine {
               kind: "found",
               identified,
               sellers: finalSellers,
-              sellersSameColor: picked.sellerPick.sameColor,
+              sellersSameColor: sellerPick.sameColor,
               sellersHiddenByPrice: hiddenByPrice,
               similar: finalSimilar,
-              similarAllCheaper: picked.similarPick.allCheaper,
+              similarAllCheaper,
             };
       trace.answer = answer;
 

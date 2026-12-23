@@ -11,6 +11,8 @@ export interface Collected {
   listings: Listing[];
   /** 같은 상품을 찾는 쇼핑 검색을 실제로 했는가 (했으면 가격 보충 검색을 다시 하지 않는다) */
   exactSearched: boolean;
+  /** 같은 상품 검색 결과 중 판정에 보내지 않은 것. 판매처에 가격을 붙이는 데만 쓴다 */
+  priceHits: ShoppingHit[];
   warnings: string[];
   credits: number;
 }
@@ -44,7 +46,8 @@ export async function collect(
     return target.color && q.includes(target.color) ? q.replace(target.color, wantedColor) : `${wantedColor} ${q}`;
   };
 
-  let exactQuery = target.exactQuery?.trim() || (target.brand ? `${target.brand} ${target.productName ?? target.category}`.trim() : null);
+  // 브랜드 단서가 없으면 같은 상품 검색을 하지 않는다. 단서 없이 찾은 결과를 "같은 상품"의 근거로 삼지 않기 위해서다
+  let exactQuery = target.brand ? target.exactQuery?.trim() || `${target.brand} ${target.productName ?? target.category}`.trim() : null;
   if (exactQuery && wantedColor && !exactQuery.includes(wantedColor)) exactQuery = `${exactQuery} ${wantedColor}`;
   const similarQueries = unique(queriesOverride ?? target.queries.map(recolor)).slice(0, MAX_SIMILAR_QUERIES);
 
@@ -96,7 +99,8 @@ export async function collect(
     }
   }
 
-  for (const hit of (exactHits ?? []).filter((h) => !isUsedSeller(h)).slice(0, MAX_EXACT)) {
+  const usableExact = (exactHits ?? []).filter((h) => !isUsedSeller(h));
+  for (const hit of usableExact.slice(0, MAX_EXACT)) {
     const identity = `${hit.seller}|${hit.title}`;
     if (seenShopping.has(identity)) continue;
     seenShopping.add(identity);
@@ -122,5 +126,5 @@ export async function collect(
     }
   }
 
-  return { listings: [...listings.values()], exactSearched: exactHits !== null, warnings, credits };
+  return { listings: [...listings.values()], exactSearched: exactHits !== null, priceHits: usableExact.slice(MAX_EXACT), warnings, credits };
 }

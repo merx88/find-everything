@@ -495,3 +495,47 @@ test("send가 실패해도 처리는 끝까지 간다", async () => {
   expect(texts(r)).toHaveLength(6);
   expect(r.trace.warnings.some((x) => x.includes("전송 실패"))).toBe(true);
 });
+
+test("보여 주지 못한 판매처의 가격을 '더 저렴하게'의 기준으로 쓰지 않는다", async () => {
+  // 무신사 가격은 알지만 직접 링크도 구글 상품 페이지 링크도 없어 카드로 보여 줄 수 없다
+  const w = setup(sameWorld({
+    noPublish: true,
+    shopping: {
+      "브랜드A 하프코트": [shopHit("브랜드A 하프코트 정품", "무신사", 89000, null)],
+      "베이지 울 하프코트": [shopHit("울 하프코트 A", "에이블리", 19900), shopHit("울 하프코트 C", "SSG", 150000)],
+    },
+  }));
+  const r = await w.engine.handle(mediaReq());
+  expect(texts(r)).toEqual([MSG.ack, `${MSG.identifiedNoSeller}\n브랜드A · 하프코트\n${MSG.noSellerNow}`, MSG.similarAlso, "(cards)", MSG.others]);
+  // 기준 가격이 없으므로 150,000원짜리도 비슷한 상품으로 남는다
+  expect(cardSets(r)[0].map((c) => c.subtitle)).toEqual(["19,900원 · 에이블리", "150,000원 · SSG"]);
+});
+
+test("판매처 5곳 상한은 링크가 없는 곳을 뺀 뒤에 적용한다", async () => {
+  const names = ["가몰", "나몰", "다몰", "라몰", "마몰", "바몰"];
+  const w = setup({
+    recognize: recognition([brandedCoat]),
+    noPublish: true,
+    // 첫 판매처는 링크가 전혀 없어 빠지고, 나머지 다섯 곳이 보여야 한다
+    shopping: { "브랜드A 하프코트": names.slice(0, 4).map((n, i) => shopHit(`브랜드A 하프코트 ${n}`, n, 50000 + i * 1000, i === 0 ? null : `https://www.google.com/search?prd=${i}`)) },
+    lens: [],
+    verdicts: Object.fromEntries(names.map((n) => [`브랜드A 하프코트 ${n}`, { verdict: "same" }])),
+  });
+  const r = await w.engine.handle(mediaReq());
+  expect(cardSets(r)[0].map((c) => c.title)).toEqual(["나몰", "다몰", "라몰"]);
+});
+
+test("판정에 보내지 않은 같은 상품 검색 결과의 가격도 판매처에 붙는다", async () => {
+  const w = setup(sameWorld({
+    lens: [lensHit("브랜드A 하프코트", "29CM", "https://www.29cm.co.kr/products/1")],
+    shopping: {
+      "브랜드A 하프코트": [
+        shopHit("브랜드A 하프코트 1", "A몰", 91000), shopHit("브랜드A 하프코트 2", "B몰", 92000), shopHit("브랜드A 하프코트 3", "C몰", 93000), shopHit("브랜드A 하프코트 4", "D몰", 94000),
+        shopHit("브랜드A 하프코트 베이지", "29CM", 85000), shopHit("브랜드A 키즈 코트", "29CM", 30000),
+      ],
+    },
+    verdicts: { "브랜드A 하프코트": { verdict: "same" } },
+  }));
+  const r = await w.engine.handle(mediaReq());
+  expect(cardSets(r)[0].map((c) => [c.title, c.subtitle])).toEqual([["29CM", "85,000원"]]);
+});

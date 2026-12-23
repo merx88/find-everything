@@ -116,3 +116,15 @@ test("similarity를 0~100으로 맞춘다", async () => {
   const r = await judge(item(), crop, [listing("a"), listing("b")], llm, okFetch);
   expect(r.judged.map((j) => j.similarity)).toEqual([100, 0]);
 });
+
+test("브랜드 단서와 다른 브랜드의 쇼핑 후보는 same으로 인정하지 않는다", async () => {
+  const listings = [
+    listing("ok", { origin: "shopping_exact", title: "브랜드A 울 하프코트", link: null, price: 219000 }),
+    listing("other", { origin: "shopping_exact", title: "브랜드B 울 하프코트", link: null, price: 99000 }),
+    listing("en", { origin: "shopping_exact", title: "Brand A Wool Half Coat", link: null, price: 210000 }),
+    listing("lens", { title: "울 하프코트" }),
+  ];
+  const { llm } = fakeLlm({ verify: out([res(1, "same"), res(2, "same"), res(3, "same"), res(4, "same")]) });
+  const r = await judge(item({ brand: "브랜드A", productName: "하프코트", exactQuery: "Brand A half coat" }), crop, listings, llm, okFetch);
+  expect(r.judged.map((x) => [x.key, x.verdict])).toEqual([["ok", "same"], ["other", "similar"], ["en", "same"], ["lens", "same"]]);
+});

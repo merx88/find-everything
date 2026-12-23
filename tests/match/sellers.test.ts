@@ -1,4 +1,4 @@
-import { buildSellers, titleMatchesProduct } from "../../src/match/sellers.js";
+import { basePriceOf, buildSellers, bestPrice, titleMatchesProduct, type SellerDraft } from "../../src/match/sellers.js";
 import type { JudgedListing, ShoppingHit } from "../../src/types.js";
 
 let n = 0;
@@ -23,7 +23,6 @@ test("렌즈 링크에 쇼핑 가격을 붙여 판매처 하나로 만든다", (
     { name: "무신사", link: "https://www.musinsa.com/products/1", googleLink: "https://www.google.com/search?prd=1", title: "렌즈 제목", price: 89000, imageUrl: "https://thumb/l", kind: "store", overseas: false },
   ]);
   expect(r.sameColor).toBe(true);
-  expect(r.basePrice).toBe(89000);
 });
 
 test("쇼핑에서만 나온 같은 상품도 판매처가 된다 (link null)", () => {
@@ -66,7 +65,7 @@ test("순서: 타겟·공식몰 → 국내 → 리셀 → 해외, 같은 묶음�
     ],
     [], id, {}, null,
   );
-  expect(names(r)).toEqual(["29CM", "W컨셉", "무신사", "SSG", "KREAM"]);
+  expect(names(r)).toEqual(["29CM", "W컨셉", "무신사", "SSG", "KREAM", "Amazon"]);
 });
 
 test("브랜드 공식몰은 맨 앞 묶음", () => {
@@ -74,9 +73,9 @@ test("브랜드 공식몰은 맨 앞 묶음", () => {
   expect(names(r)).toEqual(["브랜드A 공식몰", "SSG"]);
 });
 
-test("최대 5곳", () => {
+test("buildSellers는 상한을 두지 않는다 (링크를 확정한 뒤 엔진이 5곳으로 줄인다)", () => {
   const r = buildSellers(["a1", "b2", "c3", "d4", "e5", "f6", "g7"].map((s) => j({ seller: `몰${s}` })), [], id, {}, null);
-  expect(r.sellers).toHaveLength(5);
+  expect(r.sellers).toHaveLength(7);
 });
 
 test("extraPrices는 판매처가 같고 제목이 상품명과 맞을 때만 붙는다", () => {
@@ -105,23 +104,41 @@ test("가격 조건으로 전부 빠지면 hiddenByPrice", () => {
   const r = buildSellers([j({ seller: "무신사" }), shop({ seller: "무신사", price: 89000 })], [], id, { maxPrice: 50000 }, null);
   expect(r.sellers).toEqual([]);
   expect(r.hiddenByPrice).toBe(true);
-  expect(r.basePrice).toBeNull();
 });
 
-test("basePrice는 국내 일반 판매처의 최소 가격이고 리셀·해외만 있으면 null", () => {
-  const withStore = buildSellers([shop({ seller: "SSG", price: 95000 }), shop({ seller: "무신사", price: 89000 }), shop({ seller: "KREAM", price: 60000, pageKind: "resale" })], [], id, {}, null);
-  expect(withStore.basePrice).toBe(89000);
-  const onlyResale = buildSellers([shop({ seller: "KREAM", price: 123000, pageKind: "resale" }), shop({ seller: "Amazon", price: 70000, overseas: true })], [], id, {}, null);
-  expect(onlyResale.basePrice).toBeNull();
+test("basePriceOf는 국내 일반 판매처의 최소 가격이고 리셀·해외만 있으면 null", () => {
+  const d = (over: Partial<SellerDraft>): SellerDraft => ({ name: "A", link: "https://a/1", googleLink: null, title: "t", price: null, imageUrl: "https://t/1", kind: "store", overseas: false, ...over });
+  expect(basePriceOf([d({ price: 95000 }), d({ price: 89000 }), d({ price: 60000, kind: "resale" }), d({ price: null })])).toBe(89000);
+  expect(basePriceOf([d({ price: 123000, kind: "resale" }), d({ price: 70000, overseas: true })])).toBeNull();
+  expect(basePriceOf([])).toBeNull();
 });
 
 test("같은 상품이 없으면 빈 결과", () => {
-  expect(buildSellers([j({ verdict: "similar" })], [], id, {}, null)).toEqual({ sellers: [], sameColor: true, hiddenByPrice: false, basePrice: null });
+  expect(buildSellers([j({ verdict: "similar" })], [], id, {}, null)).toEqual({ sellers: [], sameColor: true, hiddenByPrice: false });
 });
 
-test("titleMatchesProduct", () => {
+test("titleMatchesProduct: 상품명 낱말이 모두 들어 있어야 한다", () => {
   const p = { brand: "마르디 메크르디", productName: "플라워마르디 스웨트셔츠" };
   expect(titleMatchesProduct("마르디 메크르디 플라워마르디 스웨트셔츠 오트밀", p)).toBe(true);
-  expect(titleMatchesProduct("(W) Mardi 플라워마르디 맨투맨", p)).toBe(true);
+  expect(titleMatchesProduct("(W) Mardi Mercredi 플라워마르디 스웨트셔츠", p)).toBe(true);
+  expect(titleMatchesProduct("마르디 메크르디 키즈 로고 스웨트셔츠", p)).toBe(false);
   expect(titleMatchesProduct("마르디 메크르디 볼캡", p)).toBe(false);
+});
+
+test("bestPrice: 군더더기가 가장 적은 제목의 가격을 쓰고, 가장 싼 값을 고르지 않는다", () => {
+  const p = { brand: "마르디 메크르디", productName: "플라워마르디 스웨트셔츠" };
+  const hits = [
+    hit({ seller: "무신사", title: "마르디 메크르디 키즈 플라워마르디 스웨트셔츠 미니", price: 39000 }),
+    hit({ seller: "무신사", title: "마르디 메크르디 플라워마르디 스웨트셔츠", price: 89000 }),
+    hit({ seller: "무신사", title: "마르디 메크르디 키즈 로고 스웨트셔츠", price: 29000 }),
+    hit({ seller: "29CM", title: "마르디 메크르디 플라워마르디 스웨트셔츠", price: 50000 }),
+  ];
+  expect(bestPrice(hits, "무신사", p)).toBe(89000);
+  expect(bestPrice(hits, "SSG", p)).toBeNull();
+});
+
+test("extraPrices: 다른 상품의 더 싼 가격이 붙지 않는다", () => {
+  const p = { brand: "마르디 메크르디", productName: "플라워마르디 스웨트셔츠" };
+  const r = buildSellers([j({ seller: "무신사" })], [hit({ seller: "무신사", title: "마르디 메크르디 키즈 로고 스웨트셔츠", price: 39000 }), hit({ seller: "무신사", title: "마르디 메크르디 플라워마르디 스웨트셔츠 오트밀", price: 89000 })], p, {}, null);
+  expect(r.sellers[0].price).toBe(89000);
 });

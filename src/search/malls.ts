@@ -25,7 +25,7 @@ export function isExcluded(p: { title: string; mall: string }): boolean {
 
 
 const USED_SELLERS = ["번개장터", "당근", "중고나라", "후루츠패밀리", "메루카리", "mercari", "필웨이", "ebay", "poshmark", "grailed", "depop", "vinted"];
-const RESALE_SELLERS = ["kream", "크림", "stockx", "솔드아웃", "soldout", "novelship"];
+const RESALE_SELLERS = ["kream", "stockx", "솔드아웃", "soldout", "novelship"];
 const OVERSEAS_WORDS = ["해외", "직구", "구매대행"];
 
 /** 판매처 이름에 들어 있는 말 → 그 판매처 사이트 주소에 있어야 하는 말 */
@@ -47,19 +47,31 @@ const SELLER_HOSTS: [string[], string][] = [
 ];
 
 /** 판매처 이름에 흔히 붙어 사이트를 가려내지 못하는 낱말 */
-const GENERIC_SELLER_WORDS = ["online", "store", "shop", "official", "mall", "korea", "com", "www"];
+const GENERIC_SELLER_WORDS = ["online", "store", "shop", "official", "mall", "korea", "com", "www", "co", "kr", "net", "the", "and", "of", "inc"];
+/** 주소에서 판매처를 가려내지 못하는 부분 */
+const GENERIC_HOST_LABELS = ["www", "m", "com", "co", "kr", "net", "org", "jp", "au", "uk", "us", "io", "cn"];
+
+/** 표의 이름이 판매처 이름에 들어 있는가. "크림"은 다른 가게 이름에도 흔히 들어가므로 이름 전체가 같을 때만 */
+const aliasMatches = (normalized: string, alias: string) => (alias === "크림" ? normalized === alias : normalized.includes(alias));
+/** 한글과 영문 표기가 달라도 같은 곳으로 보기 위한 대표 이름 */
+function canonicalSeller(name: string): string | null {
+  const n = norm(name);
+  const group = SELLER_HOSTS.find(([names]) => names.some((alias) => aliasMatches(n, alias)));
+  return group ? group[1] : null;
+}
 
 /** 중고나 개인 간 거래인가 */
 export function isUsedSeller(p: { title: string; seller: string }): boolean {
   const seller = norm(p.seller);
   if (USED_SELLERS.some((u) => seller.includes(u))) return true;
-  return /used/i.test(p.title) || p.title.includes("중고");
+  // "Unused", "중고등학생" 같은 말에 걸리지 않게 낱말 경계를 본다
+  return [p.title, p.seller].some((text) => /\bused\b/i.test(text) || /중고(?!등)/.test(text));
 }
 
 /** 새 상품 리셀 플랫폼인가 */
 export function isResaleSeller(seller: string): boolean {
   const s = norm(seller);
-  return RESALE_SELLERS.some((r) => s.includes(r));
+  return RESALE_SELLERS.some((r) => s.includes(r)) || canonicalSeller(seller) === "kream";
 }
 
 /** 해외 직구나 구매대행 상품인가 (제목과 판매처의 낱말로 판단) */
@@ -69,11 +81,17 @@ export function isOverseasListing(p: { title: string; seller: string }): boolean
 
 /** 두 이름이 같은 판매처를 가리키는가 */
 export function sameSeller(a: string, b: string): boolean {
+  const ca = canonicalSeller(a);
+  const cb = canonicalSeller(b);
+  if (ca || cb) return ca === cb;
   const x = norm(a);
   const y = norm(b);
   if (!x || !y) return false;
   if (x === y) return true;
-  return (x.length >= 2 && y.includes(x)) || (y.length >= 2 && x.includes(y));
+  // 짧은 조각이 우연히 겹치는 경우("On"과 "Amazon", "COS"와 "Costco")를 같은 곳으로 보지 않는다
+  const [shorter, longer] = x.length <= y.length ? [x, y] : [y, x];
+  const minLength = /[가-힣]/.test(shorter) ? 3 : 4;
+  return shorter.length >= minLength && longer.includes(shorter);
 }
 
 /** 주소의 호스트가 그 판매처의 사이트인가 */
@@ -81,12 +99,14 @@ export function hostMatchesSeller(host: string, seller: string): boolean {
   const h = host.toLowerCase();
   const s = norm(seller);
   for (const [names, hostWord] of SELLER_HOSTS) {
-    if (names.some((n) => s.includes(n))) return h.includes(hostWord);
+    if (names.some((alias) => aliasMatches(s, alias))) return h.includes(hostWord);
   }
-  // 표에 없는 판매처는 이름의 영문·숫자 부분이 주소에 들어 있는지로 본다
-  const words = (seller.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []).filter((w) => !GENERIC_SELLER_WORDS.includes(w));
-  const compactHost = h.replace(/[^a-z0-9]/g, "");
-  return words.some((w) => compactHost.includes(w));
+  // 표에 없는 판매처: 이름의 영문·숫자 부분을 이어 붙인 것과 주소의 이름 부분을 통째로 견준다.
+  // 이름의 일부가 주소 어딘가에 들어 있는 것만으로는 인정하지 않는다("The North Face"와 facebook.com).
+  const key = (seller.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => !GENERIC_SELLER_WORDS.includes(w)).join("");
+  if (key.length < 3) return false;
+  const labels = h.split(".").filter((l) => !GENERIC_HOST_LABELS.includes(l)).map((l) => l.replace(/[^a-z0-9]/g, ""));
+  return labels.some((label) => label === key || (key.length >= 5 && label.includes(key)) || (label.length >= 5 && key.includes(label)));
 }
 
 /** 판매처 목록의 순서: 0 타겟 쇼핑몰·공식몰, 1 그 밖의 국내, 2 리셀, 3 해외 */

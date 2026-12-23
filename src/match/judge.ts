@@ -59,6 +59,16 @@ const SYSTEM = `너는 쇼핑 후보가 원본 사진 속 물건과 같은 상�
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const clean = (s: string | null): string | null => (s && s.trim() ? s.trim() : null);
+const compact = (s: string) => s.toLowerCase().replace(/[^0-9a-z가-힣]+/g, "");
+
+/** 쇼핑 후보의 제목에 그 브랜드가 들어 있는가 (한글 브랜드명 또는 같은 상품 검색어의 앞머리로 본다) */
+function brandInTitle(title: string, target: Item): boolean {
+  if (!target.brand) return true;
+  const t = compact(title);
+  if (t.includes(compact(target.brand))) return true;
+  const lead = compact((target.exactQuery ?? "").split(/\s+/).slice(0, 2).join(""));
+  return lead.length >= 3 && t.includes(lead);
+}
 
 /** 후보를 원본과 비교해 같은 상품인지, 어떤 페이지인지 판정하고 상품 이름을 정한다 */
 export async function judge(
@@ -105,7 +115,9 @@ export async function judge(
     const r = byIndex.get(i + 1);
     if (!r) return { ...listing, verdict: "unrelated", sameColor: false, similarity: 0, pageKind: "other", overseas: false };
     // 키워드 쇼핑 검색으로 나온 후보는 "같은 상품"의 근거가 없으므로 비슷함으로 내린다
-    const verdict = r.verdict === "same" && listing.origin === "shopping_similar" ? "similar" : r.verdict;
+    // 브랜드 단서로 찾은 쇼핑 후보라도 제목의 브랜드가 다르면 같은 상품일 수 없다
+    const unsupported = listing.origin === "shopping_similar" || (listing.origin === "shopping_exact" && !brandInTitle(listing.title, target));
+    const verdict = r.verdict === "same" && unsupported ? "similar" : r.verdict;
     let pageKind: PageKind = r.pageKind;
     if (isUsedSeller(listing)) pageKind = "used";
     else if (isResaleSeller(listing.seller)) pageKind = "resale";

@@ -163,3 +163,18 @@ test("전부 실패하면 빈 목록과 경고, 같은 상품 검색은 안 한 
   expect(r.credits).toBe(0);
   expect(r.exactSearched).toBe(false);
 });
+
+test("브랜드 단서가 없으면 exactQuery가 있어도 같은 상품 검색을 하지 않는다", async () => {
+  const { search, calls } = provider({ shopping: { "Some Brand Coat": [shopHit("e1")] } });
+  const r = await collect(item({ brand: null, exactQuery: "Some Brand Coat", queries: ["q"] }), null, {}, null, deps(search));
+  expect(calls.shopping).toEqual(["q"]);
+  expect(r.exactSearched).toBe(false);
+  expect(r.listings.every((l) => l.origin !== "shopping_exact")).toBe(true);
+});
+
+test("판정에 보내지 않은 같은 상품 검색 결과는 가격 정보로 돌려준다", async () => {
+  const { search } = provider({ shopping: { "브랜드A 하프코트": many(10, (i) => shopHit(`e${i}`, { price: 80000 + i })), "베이지 울 하프코트": [] } });
+  const r = await collect(coat, null, {}, null, deps(search));
+  expect(r.listings.filter((l) => l.origin === "shopping_exact")).toHaveLength(4);
+  expect(r.priceHits.map((h) => h.title)).toEqual(["쇼핑 e4", "쇼핑 e5", "쇼핑 e6", "쇼핑 e7", "쇼핑 e8", "쇼핑 e9"]);
+});
