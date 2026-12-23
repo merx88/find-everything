@@ -40,6 +40,8 @@ test("중고와 리셀", () => {
   expect(isUsedSeller({ title: "맨투맨", seller: "メルカリ - Mercari" })).toBe(true);
   expect(isUsedSeller({ title: "USED] 마르디 맨투맨", seller: "무신사" })).toBe(true);
   expect(isUsedSeller({ title: "중고 맨투맨", seller: "A" })).toBe(true);
+  expect(isUsedSeller({ title: "Samba OG", seller: "eBay" })).toBe(true);
+  expect(isUsedSeller({ title: "Samba OG", seller: "Poshmark" })).toBe(true);
   expect(isUsedSeller({ title: "맨투맨", seller: "무신사" })).toBe(false);
   expect(isResaleSeller("KREAM")).toBe(true);
   expect(isResaleSeller("StockX")).toBe(true);

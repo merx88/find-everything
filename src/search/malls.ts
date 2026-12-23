@@ -25,7 +25,7 @@ export function isExcluded(p: { title: string; mall: string }): boolean {
 
 // ---- 상품 찾기 재설계 (2026-12-23) ----
 
-const USED_SELLERS = ["번개장터", "당근", "중고나라", "후루츠패밀리", "메루카리", "mercari", "필웨이"];
+const USED_SELLERS = ["번개장터", "당근", "중고나라", "후루츠패밀리", "메루카리", "mercari", "필웨이", "ebay", "poshmark", "grailed", "depop", "vinted"];
 const RESALE_SELLERS = ["kream", "크림", "stockx", "솔드아웃", "soldout", "novelship"];
 const OVERSEAS_WORDS = ["해외", "직구", "구매대행"];
 
