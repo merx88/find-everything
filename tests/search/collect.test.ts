@@ -227,3 +227,11 @@ test("같은 상품 검색에 쓴 검색어를 돌려준다", async () => {
   expect((await collect(coat, null, {}, null, [], deps(search))).exactQuery).toBe("브랜드A 하프코트");
   expect((await collect(item({ queries: ["q"] }), null, {}, null, [], deps(search))).exactQuery).toBeNull();
 });
+
+test("렌즈를 불렀는데 결과가 0개면 경고를 남긴다", async () => {
+  const { search } = provider({ lens: [] });
+  const r = await collect(item({ queries: [] }), "https://pub/c.jpg", {}, null, [], deps(search));
+  expect(r.warnings.join("\n")).toMatch(/잘라 낸 사진.*결과가 0개/);
+  const none = await collect(item({ queries: [] }), null, {}, null, [], deps(search));
+  expect(none.warnings).toEqual([]);
+});

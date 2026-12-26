@@ -648,3 +648,17 @@ test("렌즈에 보낸 잘라 낸 사진을 기록에 남겨 테스트 화면에
   expect(r.trace.cropPath).toBe(`${r.trace.requestId}/crop.jpg`);
   expect(existsSync(join(w.dir, "media", r.trace.requestId, "crop.jpg"))).toBe(true);
 });
+
+test("렌즈가 결과를 하나도 못 내면 경고를 남긴다 (공개 주소를 외부에서 못 여는 경우가 대부분이다)", async () => {
+  const w = setup({ recognize: recognition([rawItem()]), lens: [], sceneLens: [], shopping: { "베이지 울 하프코트": [shopHit("A", "무신사", 50000)] } });
+  const r = await w.engine.handle(mediaReq());
+  const warnings = r.trace.warnings.join("\n");
+  expect(warnings).toMatch(/사진 전체.*결과가 0개.*PUBLIC_BASE_URL/);
+  expect(warnings).toMatch(/잘라 낸 사진.*결과가 0개/);
+});
+
+test("렌즈 결과가 있으면 그 경고는 없다", async () => {
+  const w = setup(sameWorld({ sceneLens: [lensHit("화보", "브랜드A", "https://brand-a.example/look")] }));
+  const r = await w.engine.handle(mediaReq());
+  expect(r.trace.warnings.join("\n")).not.toMatch(/결과가 0개/);
+});

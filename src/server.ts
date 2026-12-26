@@ -52,6 +52,51 @@ export function createPublisher(config: Config): Publisher | null {
   };
 }
 
+export interface PublicUrlCheck {
+  status: "off" | "ok" | "fail";
+  detail: string;
+}
+
+const PRIVATE_HOST = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.0\.0\.0|\[?::1\]?)|\.local$/i;
+// 확인용으로 올리는 아주 작은 JPEG
+const PROBE_JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z",
+  "base64",
+);
+
+/**
+ * 공개 주소(PUBLIC_BASE_URL)로 올린 사진이 실제로 열리는지 확인한다.
+ * 렌즈 검색 서비스는 사진을 열지 못해도 오류 없이 빈 결과를 주기 때문에, 터널이 꺼졌거나 주소가 바뀐 것을 달리 알 방법이 없다.
+ */
+export async function checkPublicUrl(config: Config, fetchFn: typeof fetch = fetch): Promise<PublicUrlCheck> {
+  const publisher = createPublisher(config);
+  if (!publisher || !config.publicBaseUrl) return { status: "off", detail: "PUBLIC_BASE_URL이 없어 렌즈(사진으로 찾기)를 쓰지 않습니다." };
+  let host: string;
+  try {
+    host = new URL(config.publicBaseUrl).hostname;
+  } catch {
+    return { status: "fail", detail: `PUBLIC_BASE_URL이 주소 형식이 아닙니다: ${config.publicBaseUrl}` };
+  }
+  if (PRIVATE_HOST.test(host)) {
+    return { status: "fail", detail: `PUBLIC_BASE_URL(${config.publicBaseUrl})이 이 컴퓨터나 내부 네트워크만 가리킵니다. 검색 서비스가 열 수 없으니 터널 주소를 넣어야 합니다.` };
+  }
+  const url = await publisher.put(PROBE_JPEG, "crop");
+  try {
+    const res = await fetchFn(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return { status: "fail", detail: `공개 주소가 ${res.status} 응답을 줍니다. 터널이 꺼졌거나 주소가 바뀌었을 수 있습니다 (${config.publicBaseUrl}).` };
+    const type = res.headers.get("content-type") ?? "";
+    const body = Buffer.from(await res.arrayBuffer());
+    if (!type.startsWith("image/") || !body.equals(PROBE_JPEG)) {
+      return { status: "fail", detail: `공개 주소에서 사진이 아닌 것이 옵니다 (${type || "형식 없음"}). 터널이 다른 포트를 가리키거나 터널 서비스의 안내 페이지가 끼어든 것일 수 있습니다.` };
+    }
+    return { status: "ok", detail: `공개 주소로 사진이 열립니다 (${config.publicBaseUrl}).` };
+  } catch (e) {
+    return { status: "fail", detail: `공개 주소에 연결하지 못했습니다: ${message(e)}. 터널이 꺼졌거나 주소가 바뀌었을 수 있습니다 (${config.publicBaseUrl}).` };
+  } finally {
+    await publisher.remove(url);
+  }
+}
+
 /** 실제 의존성으로 엔진을 조립한다 */
 export function buildEngine(config: Config): { engine: Engine; store: Store } {
   const store = openStore(config.dataDir);
@@ -88,7 +133,7 @@ export function createPublicApp(config: Config): Hono {
   return app;
 }
 
-export function createApp(engine: Engine, store: Store, config: Config, evalDir = "eval"): Hono {
+export function createApp(engine: Engine, store: Store, config: Config, evalDir = "eval", fetchFn: typeof fetch = fetch): Hono {
   const app = new Hono();
 
   const optionsFor = (model: string | undefined): HandleOptions => (model ? { llm: createLlm(config, { model }) } : {});
@@ -132,6 +177,9 @@ export function createApp(engine: Engine, store: Store, config: Config, evalDir 
     const req: EngineRequest = { type: "button", userId: field(body?.userId) ?? "tester", payload };
     return c.json(await engine.handle(req, optionsFor(field(body?.model))));
   });
+
+  // 테스트 화면이 열릴 때 설정 상태를 보여 준다
+  app.get("/api/status", async (c) => c.json({ publicUrl: await checkPublicUrl(config, fetchFn) }));
 
   app.get("/api/records", (c) => {
     const limit = Math.min(200, Math.max(1, Number(c.req.query("limit")) || 50));
@@ -241,7 +289,8 @@ async function main() {
   });
   if (config.publicBaseUrl) {
     serve({ fetch: createPublicApp(config).fetch, port: config.publicPort, hostname: "127.0.0.1" }, (info) => {
-      console.log(`공개 전용 서버(잘라 낸 이미지만): http://localhost:${info.port}  ← 터널은 이 포트에 걸고, 그 주소를 PUBLIC_BASE_URL에 넣습니다`);
+      console.log(`공개 전용 서버(렌즈에 보낼 사진만): http://localhost:${info.port}  ← 터널은 이 포트에 걸고, 그 주소를 PUBLIC_BASE_URL에 넣습니다`);
+      void checkPublicUrl(config).then((check) => (check.status === "ok" ? console.log(`공개 주소 확인: ${check.detail}`) : console.warn(`⚠ 공개 주소 확인 실패: ${check.detail}`)));
     });
   }
 }

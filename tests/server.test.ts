@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.js";
 import type { Engine } from "../src/engine.js";
-import { buildEngine, createApp, createPublicApp } from "../src/server.js";
+import { buildEngine, checkPublicUrl, createApp, createPublicApp } from "../src/server.js";
 import { openStore, type Store } from "../src/store/db.js";
 import type { EngineResult, Trace } from "../src/types.js";
 import { jpeg } from "./helpers/fixtures.js";
@@ -255,4 +255,52 @@ test("buildEngine의 공개 도구: 사진을 올리고 주소를 돌려주며, 
   await publisher.remove("https://elsewhere.example/keep.txt");
   expect(existsSync(join(dir, "keep.txt"))).toBe(true);
   expect(createPublisher(loadConfig({ FE_DATA_DIR: dir }))).toBeNull();
+});
+
+describe("공개 주소 확인", () => {
+  const cfg = (url?: string) => loadConfig({ FE_DATA_DIR: dir, ...(url ? { PUBLIC_BASE_URL: url } : {}) });
+  /** 공개 전용 서버를 터널 너머에 있는 것처럼 흉내 낸다 */
+  const throughTunnel = (config: ReturnType<typeof loadConfig>): typeof fetch => async (input) => {
+    const url = new URL(String(input));
+    return createPublicApp(config).request(url.pathname);
+  };
+
+  test("PUBLIC_BASE_URL이 없으면 꺼짐", async () => {
+    expect(await checkPublicUrl(cfg())).toMatchObject({ status: "off" });
+  });
+
+  test("이 컴퓨터만 가리키는 주소는 외부에서 열 수 없으므로 실패 (요청도 보내지 않는다)", async () => {
+    const fetchFn = vi.fn();
+    for (const url of ["http://localhost:3001", "http://127.0.0.1:3001", "http://192.168.0.5:3001", "http://my-mac.local:3001"]) {
+      const r = await checkPublicUrl(cfg(url), fetchFn as unknown as typeof fetch);
+      expect(r.status, url).toBe("fail");
+      expect(r.detail).toMatch(/이 컴퓨터|내부/);
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  test("공개 주소로 올린 사진이 그대로 열리면 정상, 확인용 사진은 지운다", async () => {
+    const config = cfg("https://abc.trycloudflare.com");
+    expect(await checkPublicUrl(config, throughTunnel(config))).toMatchObject({ status: "ok" });
+    expect(existsSync(join(dir, "public-crops")) ? readdirSync(join(dir, "public-crops")) : []).toEqual([]);
+  });
+
+  test("사진 대신 다른 것이 오면 실패: 오류 응답, 안내 페이지, 연결 실패", async () => {
+    const config = cfg("https://abc.trycloudflare.com");
+    const notFound: typeof fetch = async () => new Response("no", { status: 404 });
+    const html: typeof fetch = async () => new Response("<html>잠깐!</html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    const down: typeof fetch = async () => { throw new Error("fetch failed"); };
+    expect(await checkPublicUrl(config, notFound)).toMatchObject({ status: "fail", detail: expect.stringMatching(/404/) });
+    expect(await checkPublicUrl(config, html)).toMatchObject({ status: "fail", detail: expect.stringMatching(/사진이 아닌/) });
+    expect(await checkPublicUrl(config, down)).toMatchObject({ status: "fail", detail: expect.stringMatching(/fetch failed/) });
+    expect(readdirSync(join(dir, "public-crops"))).toEqual([]);
+  });
+
+  test("GET /api/status가 확인 결과를 돌려준다", async () => {
+    const engine: Engine = { handle: handle as unknown as Engine["handle"] };
+    const config = cfg("http://localhost:3001");
+    const res = await createApp(engine, store, config).request("/api/status");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ publicUrl: { status: "fail" } });
+  });
 });

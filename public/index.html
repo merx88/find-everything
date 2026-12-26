@@ -12,6 +12,10 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  #status { margin: 12px 24px 0; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; }
+  #status.fail { background: #fdecea; border: 1px solid #e0a39c; color: #8a1f14; }
+  #status.off { background: #fff6dc; border: 1px solid #e3cf8a; color: #6b5300; }
+  #status.ok { background: #e9f4ee; border: 1px solid #a9cdb8; color: #1f5a3a; }
   header { display: flex; align-items: baseline; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { font-size: 17px; margin: 0; }
   header nav a { color: var(--accent); text-decoration: none; margin-right: 12px; }
@@ -60,6 +64,7 @@
   <h1>find-everything 테스트 화면</h1>
   <nav><a href="/" aria-current="page">요청 보내기</a><a href="/eval.html">평가</a></nav>
 </header>
+<div id="status" role="status" hidden></div>
 <main>
   <section>
     <h2>공유 흉내 내기</h2>
@@ -105,6 +110,21 @@
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
+
+// 렌즈는 공개 주소로 사진을 열 수 있어야 동작한다. 열리지 않아도 오류가 나지 않으므로 여기서 미리 알려 준다
+async function showStatus() {
+  try {
+    const { publicUrl } = await (await fetch("/api/status")).json();
+    const box = $("status");
+    const lead = { ok: "렌즈(사진으로 찾기) 사용 가능: ", off: "렌즈(사진으로 찾기) 꺼짐: ", fail: "렌즈(사진으로 찾기)가 동작하지 않습니다: " }[publicUrl.status];
+    box.textContent = lead + publicUrl.detail;
+    box.className = publicUrl.status;
+    box.hidden = false;
+  } catch {
+    // 상태를 못 읽어도 화면은 그대로 쓴다
+  }
+}
+showStatus();
 /** 문자열은 항상 textContent로 넣는다 */
 const el = (tag, props = {}, children = []) => {
   const node = document.createElement(tag);

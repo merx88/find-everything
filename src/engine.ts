@@ -11,7 +11,7 @@ import { pickSimilar } from "./match/similar.js";
 import { recognize } from "./recognize/recognize.js";
 import { composeAnswer } from "./reply/answer.js";
 import { MSG } from "./reply/messages.js";
-import { collect } from "./search/collect.js";
+import { collect, EMPTY_LENS_HINT } from "./search/collect.js";
 import { findDirectLinks, shoppingSearchLink } from "./search/links.js";
 import type { ConversationState, Store } from "./store/db.js";
 import type {
@@ -270,6 +270,7 @@ export function createEngine(deps: EngineDeps): Engine {
             try {
               const result = await deps.search.lens(await publish(frame, "scene"));
               addCredits(result.credits);
+              if (result.hits.length === 0) trace.warnings.push(`사진 전체의 렌즈 결과가 0개입니다. ${EMPTY_LENS_HINT}`);
               return result.hits;
             } catch (e) {
               if (e instanceof CancelledError) throw e;

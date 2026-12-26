@@ -28,6 +28,9 @@ const MAX_EXACT = 4;
 const MAX_LENS_PER_SITE = 2;
 const MAX_SIMILAR_QUERIES = 2;
 
+/** 렌즈가 빈 결과를 줄 때의 안내. 검색 서비스는 사진 주소를 열지 못해도 오류를 내지 않는다 */
+export const EMPTY_LENS_HINT = "공개 주소(PUBLIC_BASE_URL)를 외부에서 열 수 없으면 이렇게 됩니다. 터널이 켜져 있고 그 주소가 .env와 같은지 확인하세요";
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const unique = (list: string[]) => [...new Set(list.map((q) => q.trim()).filter(Boolean))];
 
@@ -75,6 +78,8 @@ export async function collect(
     try {
       const r = await search.lens(cropUrl);
       credits += r.credits;
+      // 검색 서비스가 사진을 열지 못해도 오류 없이 빈 결과를 준다
+      if (r.hits.length === 0) warnings.push(`잘라 낸 사진의 렌즈 결과가 0개입니다. ${EMPTY_LENS_HINT}`);
       return r.hits;
     } catch (e) {
       warnings.push(`serper lens: ${message(e)}`);
