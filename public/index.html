@@ -190,6 +190,10 @@ function showTrace(trace, totalMs) {
     box.append(el("h3", { text: "경고" }));
     box.append(el("ul", { class: "warn" }, trace.warnings.map((w) => el("li", { text: w }))));
   }
+  if (trace.sourceClues?.length) {
+    box.append(el("h3", { text: "사진 출처 단서 (사진 전체로 렌즈를 돌린 결과)" }));
+    box.append(el("ul", {}, trace.sourceClues.map((c) => el("li", { text: c }))));
+  }
   const rec = trace.recognition;
   if (rec) {
     box.append(el("h3", { text: `인식된 품목 (대상: ${rec.targetId ?? "없음"}${Object.keys(rec.constraints).length ? `, 조건: ${JSON.stringify(rec.constraints)}` : ""})` }));
@@ -200,7 +204,7 @@ function showTrace(trace, totalMs) {
   if (trace.judged.length) {
     box.append(el("h3", { text: "후보별 판정" }));
     const verdictText = { same: "같은 상품", similar: "비슷함", unrelated: "무관" };
-    const originText = { lens: "렌즈", shopping_exact: "쇼핑(같은 상품)", shopping_similar: "쇼핑(비슷한 상품)" };
+    const originText = { lens: "렌즈", lens_scene: "렌즈(사진 전체)", shopping_exact: "쇼핑(같은 상품)", shopping_similar: "쇼핑(비슷한 상품)" };
     const kindText = { store: "쇼핑몰", resale: "리셀", used: "중고", other: "그 외" };
     box.append(table(["판정", "출처", "종류", "유사도", "같은 색", "가격", "판매처", "제목"],
       [...trace.judged].sort((x, y) => y.similarity - x.similarity).map((v) => [

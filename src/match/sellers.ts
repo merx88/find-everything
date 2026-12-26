@@ -69,7 +69,7 @@ export function buildSellers(
 
   // 판매처별로 묶는다. 렌즈 후보(직접 링크가 있음)를 먼저 보아 묶음의 이름과 링크를 정한다
   const groups: JudgedListing[][] = [];
-  for (const listing of [...eligible].sort((a, b) => Number(b.origin === "lens") - Number(a.origin === "lens"))) {
+  for (const listing of [...eligible].sort((a, b) => Number(b.link !== null) - Number(a.link !== null))) {
     const group = groups.find((g) => sameSeller(g[0].seller, listing.seller));
     if (group) group.push(listing);
     else groups.push([listing]);

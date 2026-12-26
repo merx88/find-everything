@@ -42,6 +42,8 @@ interface World {
   judgeName?: { brand: string; productName: string } | null;
   followup?: unknown;
   lens?: LensHit[] | Error;
+  /** 사진 전체로 렌즈를 돌렸을 때의 결과 */
+  sceneLens?: LensHit[] | Error;
   shopping?: Record<string, ShoppingHit[] | Error>;
   web?: Record<string, WebHit[]>;
   noPublish?: boolean;
@@ -87,13 +89,14 @@ function setup(world: World) {
       return { data: req.schema.parse(raw), costKrw: 10, ms: 1, model: `fake/${req.step}` };
     },
   };
-  const calls = { lens: [] as string[], shopping: [] as string[], web: [] as string[], published: [] as Buffer[] };
+  const calls = { lens: [] as string[], shopping: [] as string[], web: [] as string[], published: [] as string[], removed: [] as string[] };
   const search: SearchProvider = {
     name: "fake",
     async lens(url) {
       calls.lens.push(url);
-      if (world.lens instanceof Error) throw world.lens;
-      return { hits: world.lens ?? [], credits: 3 };
+      const hits = url.includes("/scene/") ? (world.sceneLens ?? []) : (world.lens ?? []);
+      if (hits instanceof Error) throw hits;
+      return { hits, credits: 3 };
     },
     async shopping(q) {
       calls.shopping.push(q);
@@ -111,11 +114,17 @@ function setup(world: World) {
   const engine: Engine = createEngine({
     config: loadConfig({ FE_DATA_DIR: dir, FE_DAILY_LIMIT: String(world.dailyLimit ?? 30), FE_TIMEOUT_MS: String(world.timeoutMs ?? 60000), ...world.env }),
     llm, store, search,
-    publish: world.noPublish
+    publisher: world.noPublish
       ? null
-      : async (jpegBytes) => {
-          calls.published.push(jpegBytes);
-          return `https://pub.example/crops/${calls.published.length}.jpg`;
+      : {
+          async put(_jpeg, kind) {
+            const url = `https://pub.example/${kind}/${calls.published.length + 1}.jpg`;
+            calls.published.push(url);
+            return url;
+          },
+          async remove(url) {
+            calls.removed.push(url);
+          },
         },
     converters: world.converters ?? [],
     fetchImage: async () => photo,
@@ -169,15 +178,16 @@ test("같은 상품: 판매처 카드와 더 저렴한 비슷한 상품", async 
     ["[가성비] 울 하프코트 A", "19,900원 · 에이블리", "https://m.a-bly.com/goods/1"],
     ["[프리미엄] 울 하프코트 B", "39,000원 · 지그재그", "https://zigzag.kr/catalog/2"],
   ]);
-  expect(r.trace.steps.map((s) => s.name)).toEqual(["frames", "recognize", "collect", "judge", "select", "links", "compose"]);
-  expect(r.trace.costKrw).toBeCloseTo(20 + (3 + 2 + 2 + 2) * 1.4);
+  expect(r.trace.steps.map((s) => s.name)).toEqual(["frames", "scene", "recognize", "collect", "judge", "select", "links", "compose"]);
+  expect(r.trace.costKrw).toBeCloseTo(20 + (3 + 3 + 2 + 2 + 2) * 1.4);
   expect(r.trace.models).toEqual({ recognize: "fake/recognize", verify: "fake/verify" });
   expect(r.trace.candidateCount).toBe(6);
   expect(r.trace.answer).toMatchObject({ kind: "found", identified: { brand: "브랜드A", productName: "하프코트" }, similarAllCheaper: true });
   expect(r.trace.error).toBeNull();
   expect(w.store.listRecords(1)[0]).toMatchObject({ id: "req1", kind: "reel", text: "이 코트 찾아줘", sameFound: true, targetCategory: "코트", targetScope: "in" });
-  expect(w.calls.lens).toEqual(["https://pub.example/crops/1.jpg"]);
-  expect(w.calls.published).toHaveLength(1);
+  // 사진 전체를 먼저, 잘라 낸 사진을 그다음에 렌즈에 보낸다. 공개했던 사진은 끝나면 지운다
+  expect(w.calls.lens).toEqual(["https://pub.example/scene/1.jpg", "https://pub.example/crop/2.jpg"]);
+  expect(w.calls.removed.sort()).toEqual(["https://pub.example/crop/2.jpg", "https://pub.example/scene/1.jpg"]);
 });
 
 test("비슷한 상품만: 가격대별 3칸", async () => {
@@ -230,7 +240,7 @@ test("이름은 AI가 알아냈는데 같은 상품 쇼핑을 안 했으면 가�
     shopping: { "마르디 메크르디 플라워마르디 스웨트셔츠": [shopHit("마르디 메크르디 플라워마르디 스웨트셔츠 오트밀", "무신사", 89000)] },
   });
   const r = await w.engine.handle(mediaReq());
-  expect(r.trace.steps.map((s) => s.name)).toEqual(["frames", "recognize", "collect", "judge", "prices", "select", "links", "compose"]);
+  expect(r.trace.steps.map((s) => s.name)).toEqual(["frames", "scene", "recognize", "collect", "judge", "prices", "select", "links", "compose"]);
   expect(texts(r)[1]).toBe("찾았어요! 같은 상품이에요 ✨\n마르디 메크르디 · 플라워마르디 스웨트셔츠");
   expect(cardSets(r)[0].map((c) => [c.title, c.subtitle])).toEqual([["무신사", "89,000원"]]);
   expect(w.calls.shopping).toContain("마르디 메크르디 플라워마르디 스웨트셔츠");
@@ -257,7 +267,7 @@ test("검색이 전부 실패하면 결과 없음, 캡션 단서가 있으면 �
   const r1 = await none.engine.handle(mediaReq());
   expect(texts(r1)).toEqual([MSG.ack, MSG.noResults]);
   expect(r1.trace.warnings.length).toBeGreaterThanOrEqual(2);
-  expect(r1.trace.steps.map((s) => s.name)).toEqual(["frames", "recognize", "collect", "select", "links", "compose"]);
+  expect(r1.trace.steps.map((s) => s.name)).toEqual(["frames", "scene", "recognize", "collect", "select", "links", "compose"]);
   const clue = setup({ recognize: recognition([brandedCoat]), ...failing });
   expect(texts(await clue.engine.handle(mediaReq()))).toEqual([MSG.ack, `${MSG.identifiedNoSeller}\n브랜드A · 하프코트\n${MSG.noSellerNow}`]);
 });
@@ -438,7 +448,8 @@ test("시간 초과: 오류 문구, 취소 신호, 늦은 작업은 아무것도
   expect(w.store.getConversation("u1", T0)!.requestId).toBe("req2");
   expect(stepCalls(w.llmCalls, "verify")).toBe(1);
   expect(a.trace.answer).toBeNull();
-  expect(a.trace.costKrw).toBe(0);
+  // 시간 초과 전에 끝난 사진 전체 검색(3크레딧)만 비용에 잡힌다. 늦게 끝난 AI 호출은 잡히지 않는다
+  expect(a.trace.costKrw).toBeCloseTo(3 * 1.4);
 });
 
 test("정상 처리에서는 취소 신호가 꺼진 채로 전달된다", async () => {
@@ -468,8 +479,9 @@ test("범위 밖 물건은 안내가 붙고 기록에 scope out", async () => {
 test("영역이 불확실한 품목은 렌즈에 보내지 않는다", async () => {
   const w = setup(sameWorld({ recognize: recognition([rawItem({ box: { x: 0.5, y: 0.5, w: 0, h: 0.2 } })]) }));
   const r = await w.engine.handle(mediaReq());
-  expect(w.calls.lens).toEqual([]);
-  expect(w.calls.published).toEqual([]);
+  // 사진 전체는 보내지만, 엉뚱하게 잘린 사진은 보내지 않는다
+  expect(w.calls.lens).toEqual(["https://pub.example/scene/1.jpg"]);
+  expect(w.calls.published).toEqual(["https://pub.example/scene/1.jpg"]);
   expect(r.trace.warnings.join("\n")).toMatch(/불확실/);
 });
 
@@ -538,4 +550,59 @@ test("판정에 보내지 않은 같은 상품 검색 결과의 가격도 판매
   }));
   const r = await w.engine.handle(mediaReq());
   expect(cardSets(r)[0].map((c) => [c.title, c.subtitle])).toEqual([["29CM", "85,000원"]]);
+});
+
+test("사진 전체를 먼저 렌즈에 보내 출처를 단서로 쓴다", async () => {
+  const w = setup({
+    recognize: recognition([rawItem({ label: "집업 후디", category: "집업 후디", color: "레드 카모", brand: "AAPE", brandSource: "source", queries: ["레드 카모 집업 후디"], exactQuery: "AAPE camo zip hoodie" })]),
+    sceneLens: [
+      lensHit("AAPE TAPS ALPHA DRIVE ONE - AAPE.COM", "AAPE.COM", "https://www.aape.com/campaign/1"),
+      lensHit("AAPE 카모 집업 후디 레드", "AAPE", "https://kr.aape.com/products/7"),
+    ],
+    lens: [lensHit("레드 카모 후드 집업", "A몰", "https://a.example/1")],
+    shopping: { "AAPE camo zip hoodie": [shopHit("AAPE 카모 집업 후디 레드", "AAPE", 329000)], "레드 카모 집업 후디": [shopHit("카모 후드 집업", "무신사", 59000)] },
+    verdicts: { "AAPE TAPS ALPHA DRIVE ONE - AAPE.COM": { verdict: "similar", pageKind: "other" }, "AAPE 카모 집업 후디 레드": { verdict: "same" } },
+    judgeName: { brand: "AAPE", productName: "카모 집업 후디" },
+  });
+  const r = await w.engine.handle(mediaReq({ kind: "screenshot", text: "이 패딩 찾아줘" }));
+  // 인식 단계에 출처 단서가 들어갔다
+  const recognizeText = w.llmCalls[0].content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+  expect(recognizeText).toContain("AAPE TAPS ALPHA DRIVE ONE - AAPE.COM / AAPE.COM");
+  expect(r.trace.sourceClues).toEqual(["AAPE TAPS ALPHA DRIVE ONE - AAPE.COM / AAPE.COM", "AAPE 카모 집업 후디 레드 / AAPE"]);
+  // 사진 전체로 찾은 판매 페이지가 판매처가 되고, 쇼핑의 가격이 붙는다
+  expect(texts(r)[1]).toBe("찾았어요! 같은 상품이에요 ✨\nAAPE · 카모 집업 후디");
+  expect(cardSets(r)[0].map((c) => [c.title, c.subtitle, c.url])).toEqual([["AAPE", "329,000원", "https://kr.aape.com/products/7"]]);
+  expect(r.trace.judged.filter((j) => j.origin === "lens_scene")).toHaveLength(2);
+});
+
+test("영상은 사진 전체 검색을 하지 않는다", async () => {
+  const w = setup({ recognize: recognition([rawItem()]), shopping: { "베이지 울 하프코트": [shopHit("A", "무신사", 50000)] } });
+  const r = await w.engine.handle(mediaReq({ media: { kind: "video", path: video } }));
+  expect(w.calls.lens.every((u) => !u.includes("/scene/"))).toBe(true);
+  expect(r.trace.steps.map((s) => s.name)).not.toContain("scene");
+});
+
+test("사진 전체 검색이 실패해도 계속한다", async () => {
+  const w = setup(sameWorld({ sceneLens: new Error("Serper lens 실패 (429)") }));
+  const r = await w.engine.handle(mediaReq());
+  expect(r.trace.warnings.join("\n")).toMatch(/사진 전체.*429/);
+  expect(texts(r)[1]).toBe("찾았어요! 같은 상품이에요 ✨\n브랜드A · 하프코트");
+  expect(r.trace.sourceClues).toEqual([]);
+});
+
+test("버튼으로 다른 옷을 찾을 때 사진 전체 검색을 다시 하지 않고 기억해 둔 결과를 쓴다", async () => {
+  const w = setup(sameWorld({ sceneLens: [lensHit("화보 페이지", "브랜드A", "https://brand-a.example/lookbook")] }));
+  await w.engine.handle(mediaReq());
+  const sceneCallsBefore = w.calls.lens.filter((u) => u.includes("/scene/")).length;
+  w.world.lens = [];
+  const r2 = await w.engine.handle({ type: "button", userId: "u1", payload: "item:item2" });
+  expect(w.calls.lens.filter((u) => u.includes("/scene/")).length).toBe(sceneCallsBefore);
+  expect(r2.trace.judged.some((j) => j.origin === "lens_scene")).toBe(true);
+});
+
+test("시간 초과로 끝나도 공개했던 사진은 지운다", async () => {
+  const w = setup(sameWorld({ llmDelayMs: 400, timeoutMs: 100 }));
+  await w.engine.handle(mediaReq());
+  expect(w.calls.removed).toEqual(w.calls.published);
+  expect(w.calls.published.length).toBeGreaterThanOrEqual(1);
 });

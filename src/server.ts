@@ -1,13 +1,13 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { loadConfig, type Config } from "./config.js";
-import { createEngine, type Engine, type HandleOptions } from "./engine.js";
+import { createEngine, type Engine, type HandleOptions, type Publisher } from "./engine.js";
 import { GradeSchema, summarize, type Grade, type RunResult } from "./eval/summary.js";
 import { createLlm } from "./llm/client.js";
 import { fetchImageWithTimeout } from "./match/judge.js";
@@ -27,27 +27,40 @@ const SAFE_SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const field = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
+/**
+ * 렌즈는 이미지 주소를 받으므로, 사진을 외부에서 볼 수 있는 곳(공개 전용 서버)에 잠깐 둔다.
+ * PUBLIC_BASE_URL이 없으면 null이고, 그때는 렌즈를 건너뛴다.
+ */
+export function createPublisher(config: Config): Publisher | null {
+  const publicBaseUrl = config.publicBaseUrl;
+  if (!publicBaseUrl) return null;
+  const dir = join(config.dataDir, "public-crops");
+  const prefix = `${publicBaseUrl}/media/public-crops/`;
+  return {
+    async put(jpeg, kind) {
+      await mkdir(dir, { recursive: true });
+      const name = `${kind}-${randomUUID()}.jpg`;
+      await writeFile(join(dir, name), jpeg);
+      return prefix + name;
+    },
+    async remove(url) {
+      if (!url.startsWith(prefix)) return;
+      const name = url.slice(prefix.length);
+      if (!SAFE_SEGMENT.test(name) || name.includes("..")) return;
+      await rm(join(dir, name), { force: true });
+    },
+  };
+}
+
 /** 실제 의존성으로 엔진을 조립한다 */
 export function buildEngine(config: Config): { engine: Engine; store: Store } {
-  // 렌즈는 이미지 주소를 받으므로, 잘라 낸 물건 사진을 외부에서 볼 수 있는 곳(공개 전용 서버)에 둔다
-  const publicBaseUrl = config.publicBaseUrl;
-  const publish = publicBaseUrl
-    ? async (jpeg: Buffer) => {
-        const dir = join(config.dataDir, "public-crops");
-        await mkdir(dir, { recursive: true });
-        const name = `${randomUUID()}.jpg`;
-        await writeFile(join(dir, name), jpeg);
-        return `${publicBaseUrl}/media/public-crops/${name}`;
-      }
-    : null;
-
   const store = openStore(config.dataDir);
   const engine = createEngine({
     config,
     llm: createLlm(config),
     store,
     search: createSerperProvider(config),
-    publish,
+    publisher: createPublisher(config),
     converters: [], // 제휴 링크 변환기는 4단계에서 붙인다
     fetchImage: fetchImageWithTimeout,
   });

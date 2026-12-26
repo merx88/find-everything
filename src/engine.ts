@@ -15,16 +15,23 @@ import { collect } from "./search/collect.js";
 import { findDirectLinks } from "./search/links.js";
 import type { ConversationState, Store } from "./store/db.js";
 import type {
-  Answer, Constraints, EngineRequest, EngineResult, Identified, Item, OutMessage, SearchProvider, Seller, ShoppingHit, SimilarCard, Trace,
+  Answer, Constraints, EngineRequest, EngineResult, Identified, Item, LensHit, OutMessage, SearchProvider, Seller, ShoppingHit, SimilarCard, Trace,
 } from "./types.js";
+
+/** 렌즈는 이미지 주소를 받으므로 사진을 잠깐 공개해야 한다. 요청이 끝나면 지운다 */
+export interface Publisher {
+  /** scene: 사진 전체, crop: 잘라 낸 물건 사진 */
+  put(jpeg: Buffer, kind: "scene" | "crop"): Promise<string>;
+  remove(url: string): Promise<void>;
+}
 
 export interface EngineDeps {
   config: Config;
   llm: Llm;
   store: Store;
   search: SearchProvider;
-  /** 잘라 낸 사진을 외부에서 볼 수 있는 주소로 올린다. 없으면 렌즈(사진으로 찾기)를 건너뛴다 */
-  publish: ((jpeg: Buffer) => Promise<string>) | null;
+  /** 렌즈에 보낼 사진을 외부에서 볼 수 있는 주소로 올린다. 없으면 렌즈(사진으로 찾기)를 건너뛴다 */
+  publisher: Publisher | null;
   converters: LinkConverter[];
   fetchImage: ImageFetcher;
   now?: () => number;
@@ -35,6 +42,9 @@ export interface EngineDeps {
 const MAX_SELLER_LINK_LOOKUPS = 3;
 /** 지목한 물건을 영상에서 못 찾았을 때 다시 볼 장면 수 */
 const RELOOK_FRAMES = 12;
+/** 사진 전체 렌즈 결과 중 인식 단계에 단서로 보여 줄 수, 대화 기억에 남길 수 */
+const MAX_SOURCE_CLUES = 8;
+const MAX_SCENE_HITS_KEPT = 10;
 
 export interface HandleOptions {
   /** 메시지가 만들어지는 대로 채널에 보낸다 */
@@ -63,7 +73,7 @@ export function createEngine(deps: EngineDeps): Engine {
     const startedAt = now();
     const trace: Trace = {
       requestId: newId(), steps: [], warnings: [], recognition: null, candidateCount: 0,
-      judged: [], answer: null, costKrw: 0, error: null, models: {},
+      sourceClues: [], judged: [], answer: null, costKrw: 0, error: null, models: {},
     };
     const messages: OutMessage[] = [];
     let closed = false; // 끝난 요청이 메시지를 더 보내지 못하게 한다
@@ -93,8 +103,17 @@ export function createEngine(deps: EngineDeps): Engine {
       trace.steps.push({ name, ms: Date.now() - t0 });
       return value;
     };
-    const finish = (kind: string): EngineResult => {
+    // 렌즈용으로 공개한 사진들. 끝나면 모두 지운다
+    const published: string[] = [];
+    const publish = async (jpeg: Buffer, kind: "scene" | "crop"): Promise<string> => {
+      guard();
+      const url = await deps.publisher!.put(jpeg, kind);
+      published.push(url);
+      return url;
+    };
+    const finish = async (kind: string): Promise<EngineResult> => {
       closed = true;
+      await Promise.allSettled(published.map((url) => deps.publisher!.remove(url)));
       const answer = trace.answer;
       store.addRecord({
         id: trace.requestId,
@@ -124,18 +143,19 @@ export function createEngine(deps: EngineDeps): Engine {
       let cropUrl: string | null = null;
       if (item.boxUncertain) {
         trace.warnings.push("품목 영역이 불확실해 렌즈(사진으로 찾기)를 건너뜁니다");
-      } else if (!deps.publish) {
+      } else if (!deps.publisher) {
         trace.warnings.push("PUBLIC_BASE_URL이 없어 렌즈(사진으로 찾기)를 건너뜁니다");
       } else {
         try {
-          cropUrl = await deps.publish(crop);
+          cropUrl = await publish(crop, "crop");
         } catch (e) {
+          if (e instanceof CancelledError) throw e;
           trace.warnings.push(`잘라 낸 사진을 공개하지 못해 렌즈를 건너뜁니다: ${message(e)}`);
         }
         guard();
       }
 
-      const collected = await timed("collect", () => collect(item, cropUrl, state.constraints, queriesOverride, { search: deps.search, verifyMax: config.verifyMax }));
+      const collected = await timed("collect", () => collect(item, cropUrl, state.constraints, queriesOverride, state.sceneHits ?? [], { search: deps.search, verifyMax: config.verifyMax }));
       trace.warnings.push(...collected.warnings);
       trace.candidateCount = collected.listings.length;
       addCredits(collected.credits);
@@ -234,8 +254,28 @@ export function createEngine(deps: EngineDeps): Engine {
         const media = req.media;
         const readFrames = (count: number) =>
           timed("frames", async () => (media.kind === "image" ? [await normalizeImage(media.data)] : await extractFrames(media.path, count, config.ffmpegPath)));
+        // 이미지와 스크린샷은 사진 전체를 먼저 렌즈에 보내 "같은 사진이 올라온 곳"을 찾는다.
+        // 화보나 상품 사진이면 여기서 브랜드를 알 수 있다. 영상의 한 장면은 웹에 같은 사진이 있을 가능성이 낮아 하지 않는다.
+        let sceneHits: LensHit[] = [];
+        const searchScene = async (frame: Buffer) => {
+          if (media.kind !== "image" || !deps.publisher) return;
+          sceneHits = await timed("scene", async () => {
+            try {
+              const result = await deps.search.lens(await publish(frame, "scene"));
+              addCredits(result.credits);
+              return result.hits;
+            } catch (e) {
+              if (e instanceof CancelledError) throw e;
+              trace.warnings.push(`사진 전체 렌즈 검색 실패: ${message(e)}`);
+              return [];
+            }
+          });
+          trace.sourceClues = sceneHits.slice(0, MAX_SOURCE_CLUES).map((h) => `${h.title} / ${h.seller}`);
+        };
         const look = async (frames: Buffer[]) => {
-          const result = await timed("recognize", () => recognize({ frames, caption: req.caption, text: req.text, signal: abort.signal }, llm));
+          const result = await timed("recognize", () =>
+            recognize({ frames, caption: req.caption, text: req.text, sourceClues: trace.sourceClues, signal: abort.signal }, llm),
+          );
           trace.recognition = result.recognition;
           trace.costKrw += result.costKrw;
           trace.models.recognize = result.model;
@@ -246,6 +286,7 @@ export function createEngine(deps: EngineDeps): Engine {
         let recognized: Awaited<ReturnType<typeof recognize>>;
         try {
           frames = await readFrames(config.frameCount);
+          await searchScene(frames[0]);
           recognized = await look(frames);
           // 영상에서 지목한 물건을 못 찾았으면 더 촘촘히 한 번 더 본다
           if (media.kind === "video" && !recognized.userTargetFound) {
@@ -272,6 +313,7 @@ export function createEngine(deps: EngineDeps): Engine {
           constraints: recognition.constraints,
           framePaths,
           lastCardPrices: [],
+          sceneHits: sceneHits.slice(0, MAX_SCENE_HITS_KEPT),
           updatedAt: startedAt,
         };
         store.putConversation(req.userId, state);
@@ -313,7 +355,7 @@ export function createEngine(deps: EngineDeps): Engine {
     // 비용이 들지 않는 응답들
     if (req.type === "unsupported") {
       await say(MSG.unsupported);
-      return finish("unsupported");
+      return await finish("unsupported");
     }
     const conversation = req.type === "media" ? null : store.getConversation(req.userId, startedAt);
     const buttonItemId = req.type === "button" ? (/^item:(.+)$/.exec(req.payload)?.[1] ?? null) : null;
@@ -321,12 +363,12 @@ export function createEngine(deps: EngineDeps): Engine {
       const knownButton = req.type !== "button" || conversation?.recognition.items.some((i) => i.id === buttonItemId);
       if (!conversation || !knownButton) {
         await say(MSG.help);
-        return finish("help");
+        return await finish("help");
       }
     }
     if (store.countToday(req.userId, startedAt) >= config.dailyLimit) {
       await say(MSG.dailyLimit);
-      return finish("limit");
+      return await finish("limit");
     }
 
     await say(MSG.ack);
@@ -345,7 +387,7 @@ export function createEngine(deps: EngineDeps): Engine {
     } finally {
       clearTimeout(timer);
     }
-    return finish(req.type === "media" ? req.kind : req.type === "text" ? "followup" : "button");
+    return await finish(req.type === "media" ? req.kind : req.type === "text" ? "followup" : "button");
   }
 
   return { handle };

@@ -36,7 +36,8 @@ const JudgeOutput = z.object({
 
 const SYSTEM = `너는 쇼핑 후보가 원본 사진 속 물건과 같은 상품인지 판정한다.
 
-첫 이미지는 사용자가 찾는 원본 물건이다. 그 뒤로 후보가 번호, 출처([렌즈]는 사진으로 찾은 결과, [쇼핑]은 쇼핑 검색 결과), 제목, 판매처와 함께 나온다. 후보마다 판정한다.
+첫 이미지는 사용자가 찾는 원본 물건이다. 그 뒤로 후보가 번호, 출처, 제목, 판매처와 함께 나온다. 후보마다 판정한다.
+출처: [렌즈]는 잘라 낸 물건 사진으로 찾은 결과, [렌즈·사진 전체]는 원본 사진 전체로 찾은 결과(같은 사진이 올라온 화보, 기사, SNS 글일 수 있다), [쇼핑]은 쇼핑 검색 결과다.
 
 규칙:
 - verdict
@@ -51,11 +52,13 @@ const SYSTEM = `너는 쇼핑 후보가 원본 사진 속 물건과 같은 상�
   - store: 새 상품을 파는 쇼핑몰이나 브랜드 공식몰.
   - resale: 새 상품을 되파는 리셀 플랫폼.
   - used: 중고나 개인 간 거래.
-  - other: 블로그, SNS, 기사, 커뮤니티처럼 상품을 파는 페이지가 아닌 것.
+  - other: 블로그, SNS, 기사, 커뮤니티, 화보·캠페인 소개처럼 그 상품을 파는 페이지가 아닌 것. 같은 사진이 실려 있어도 그 물건을 살 수 있는 페이지가 아니면 other다.
 - overseas: 한국 밖의 판매처면 true.
 - brand, productName: 원본 물건의 브랜드와 상품명. 캡션 단서나 same으로 판정한 후보들의 제목이 뒷받침할 때만 채운다. 색과 사이즈는 상품명에 넣지 않는다. 확신이 없으면 null.
 - 사진 속 사람이 누구인지는 판단하지 않는다. 물건만 비교한다.
 - 모든 후보에 대해 index(후보 번호)와 함께 결과를 하나씩 낸다.`;
+
+const ORIGIN_TEXT: Record<Listing["origin"], string> = { lens: "렌즈", lens_scene: "렌즈·사진 전체", shopping_exact: "쇼핑", shopping_similar: "쇼핑" };
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const clean = (s: string | null): string | null => (s && s.trim() ? s.trim() : null);
@@ -103,7 +106,7 @@ export async function judge(
   ];
   usable.forEach(({ listing, photo }, i) => {
     content.push(
-      { type: "text", text: `후보 ${i + 1} [${listing.origin === "lens" ? "렌즈" : "쇼핑"}]: ${listing.title} / ${listing.seller}` },
+      { type: "text", text: `후보 ${i + 1} [${ORIGIN_TEXT[listing.origin]}]: ${listing.title} / ${listing.seller}` },
       { type: "image", jpeg: photo },
     );
   });

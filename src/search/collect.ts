@@ -1,4 +1,4 @@
-import type { Constraints, Item, Listing, SearchProvider, ShoppingHit } from "../types.js";
+import type { Constraints, Item, LensHit, Listing, SearchProvider, ShoppingHit } from "../types.js";
 import { isOverseasListing, isUsedSeller } from "./malls.js";
 
 export interface CollectDeps {
@@ -18,6 +18,9 @@ export interface Collected {
 }
 
 const MAX_LENS = 8;
+/** 사진 전체로 찾은 결과 중 후보로 쓸 수. 이 결과가 있으면 잘라 낸 사진 결과는 6개로 줄인다 */
+const MAX_SCENE = 4;
+const MAX_LENS_WITH_SCENE = 6;
 const MAX_EXACT = 4;
 const MAX_SIMILAR_QUERIES = 2;
 
@@ -25,7 +28,8 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const unique = (list: string[]) => [...new Set(list.map((q) => q.trim()).filter(Boolean))];
 
 /**
- * 세 갈래로 후보를 모은다: 렌즈(사진으로 찾기), 같은 상품 쇼핑(브랜드 단서로 찾기), 비슷한 상품 쇼핑(키워드로 찾기).
+ * 후보를 모은다: 렌즈(잘라 낸 사진으로 찾기), 같은 상품 쇼핑(브랜드 단서로 찾기), 비슷한 상품 쇼핑(키워드로 찾기).
+ * sceneHits는 사진 전체로 이미 찾아 둔 렌즈 결과다(같은 사진이 올라온 페이지들).
  * 한 갈래가 실패해도 나머지로 계속한다.
  */
 export async function collect(
@@ -33,6 +37,7 @@ export async function collect(
   cropUrl: string | null,
   constraints: Constraints,
   queriesOverride: string[] | null,
+  sceneHits: LensHit[],
   deps: CollectDeps,
 ): Promise<Collected> {
   const { search } = deps;
@@ -92,12 +97,21 @@ export async function collect(
     imageUrl: hit.imageUrl,
   });
 
-  for (const hit of lensHits.filter((h) => !isUsedSeller(h)).slice(0, MAX_LENS)) {
-    const key = `lens:${hit.link}`;
-    if (!listings.has(key)) {
-      listings.set(key, { key, origin: "lens", title: hit.title, seller: hit.seller, link: hit.link, googleLink: null, price: null, imageUrl: hit.thumbnailUrl });
+  const seenLinks = new Set<string>(); // 같은 페이지가 사진 전체 결과와 잘라 낸 사진 결과 양쪽에 나오면 한 번만
+  const addLens = (hits: LensHit[], origin: "lens" | "lens_scene", max: number) => {
+    let added = 0;
+    for (const hit of hits) {
+      if (added >= max) break;
+      if (isUsedSeller(hit) || seenLinks.has(hit.link)) continue;
+      seenLinks.add(hit.link);
+      const key = `${origin}:${hit.link}`;
+      listings.set(key, { key, origin, title: hit.title, seller: hit.seller, link: hit.link, googleLink: null, price: null, imageUrl: hit.thumbnailUrl });
+      added++;
     }
-  }
+    return added;
+  };
+  const sceneAdded = addLens(sceneHits, "lens_scene", MAX_SCENE);
+  addLens(lensHits, "lens", sceneAdded > 0 ? MAX_LENS_WITH_SCENE : MAX_LENS);
 
   const usableExact = (exactHits ?? []).filter((h) => !isUsedSeller(h));
   for (const hit of usableExact.slice(0, MAX_EXACT)) {

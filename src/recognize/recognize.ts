@@ -7,6 +7,8 @@ export interface RecognizeInput {
   frames: Buffer[];
   caption?: string;
   text?: string;
+  /** 같은 사진이 올라온 페이지들의 "제목 / 판매처" (사진 전체로 렌즈를 돌린 결과) */
+  sourceClues?: string[];
   signal?: AbortSignal;
 }
 
@@ -20,7 +22,7 @@ const RawItem = z.object({
   details: z.array(z.string()),
   brand: z.string().nullable(),
   productName: z.string().nullable(),
-  brandSource: z.enum(["caption", "logo"]).nullable(),
+  brandSource: z.enum(["caption", "logo", "source"]).nullable(),
   prominence: z.number(),
   frameIndex: z.number(),
   box: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }),
@@ -46,7 +48,8 @@ const SYSTEM = `너는 인스타그램 릴스나 게시물의 장면에서 사�
 - scope: 옷, 신발, 가방, 액세서리면 "in", 그 외(가구, 소품, 화장품 등)는 "out".
 - label: 버튼에 쓸 짧은 한국어 이름(20자 이내). 예: "코트", "슬랙스", "숄더백".
 - category: 물건의 종류. color, material, fit(핏과 기장), details(눈에 띄는 디테일)를 한국어로 쓴다. 알 수 없으면 빈 문자열이나 빈 배열.
-- brand, productName: 캡션에 적혀 있거나 사진 속 로고로 확인될 때만 채운다. 추측하지 않는다. 근거가 없으면 null. brandSource는 근거가 캡션이면 "caption", 로고면 "logo", 없으면 null.
+- brand, productName: 캡션에 적혀 있거나, 사진 속 로고로 확인되거나, 사진 출처 단서가 뒷받침할 때만 채운다. 추측하지 않는다. 근거가 없으면 null. brandSource는 근거가 캡션이면 "caption", 로고면 "logo", 사진 출처 단서면 "source", 없으면 null.
+- 사진 출처 단서: 이 사진과 같은 사진이 올라온 웹 페이지들의 제목과 사이트 이름이다. 어느 브랜드의 화보나 상품 사진인지 알려 주는 단서로만 쓴다. 여러 단서가 같은 브랜드를 가리킬 때 믿는다. 단서에 사람 이름이 있어도 사람에 대한 것은 어디에도 쓰지 않는다.
 - prominence: 화면에서 가장 크고 중심에 있는 물건이 1, 그다음이 2 … (물건마다 다른 숫자).
 - frameIndex: 그 물건이 가장 잘 보이는 장면의 번호. box: 그 장면에서 물건이 차지하는 영역(왼쪽 위 x, y와 너비 w, 높이 h, 모두 0~1 비율).
 - queries: 한국 쇼핑몰에서 **비슷한** 물건을 찾을 한국어 검색어 1~3개. 구체적인 것부터. 브랜드명은 넣지 않는다. 예: "베이지 울 더블 하프코트", "베이지 하프코트".
@@ -78,7 +81,9 @@ export async function recognize(
   });
   content.push({
     type: "text",
-    text: `캡션: ${input.caption?.trim() || "(없음)"}\n사용자 글: ${input.text?.trim() || "(없음)"}`,
+    text:
+      `캡션: ${input.caption?.trim() || "(없음)"}\n사용자 글: ${input.text?.trim() || "(없음)"}` +
+      (input.sourceClues?.length ? `\n사진 출처 단서:\n${input.sourceClues.map((c) => `- ${c}`).join("\n")}` : ""),
   });
 
   const { data, costKrw, model } = await llm.call({

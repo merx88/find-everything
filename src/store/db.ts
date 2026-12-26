@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Constraints, Recognition, Trace } from "../types.js";
+import type { Constraints, LensHit, Recognition, Trace } from "../types.js";
 
 export interface ConversationState {
   requestId: string;
@@ -12,6 +12,8 @@ export interface ConversationState {
   /** dataDir/media/<requestId>/frame-<n>.jpg */
   framePaths: string[];
   lastCardPrices: number[];
+  /** 사진 전체로 찾아 둔 렌즈 결과. 다른 옷 버튼이나 후속 요청에서 다시 검색하지 않고 쓴다 */
+  sceneHits?: LensHit[];
   /** ms */
   updatedAt: number;
 }

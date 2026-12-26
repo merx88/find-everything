@@ -21,7 +21,8 @@ export interface Item {
   details: string[];
   brand: string | null;
   productName: string | null;
-  brandSource: "caption" | "logo" | null;
+  /** 브랜드 단서의 출처: 캡션, 사진 속 로고, 또는 같은 사진이 올라온 페이지("source") */
+  brandSource: "caption" | "logo" | "source" | null;
   /** 1 = 가장 눈에 띔 */
   prominence: number;
   frameIndex: number;
@@ -90,6 +91,8 @@ export interface Trace {
   steps: { name: string; ms: number }[];
   warnings: string[];
   recognition: Recognition | null;
+  /** 사진 전체로 렌즈를 돌려 얻은 출처 단서 ("제목 / 판매처") */
+  sourceClues: string[];
   candidateCount: number;
   judged: JudgedListing[];
   answer: Answer | null;
@@ -141,7 +144,8 @@ export interface SearchProvider {
   web(query: string): Promise<SearchResult<WebHit>>;
 }
 
-export type ListingOrigin = "lens" | "shopping_exact" | "shopping_similar";
+/** lens: 잘라 낸 물건 사진으로 찾음, lens_scene: 사진 전체로 찾음 */
+export type ListingOrigin = "lens" | "lens_scene" | "shopping_exact" | "shopping_similar";
 
 /** 판정 전의 후보 */
 export interface Listing {

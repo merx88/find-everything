@@ -179,3 +179,22 @@ test("지시문에 영문 검색어와 지목 여부 안내가 있다", async ()
   expect(calls[0].system).toContain("exactQuery");
   expect(calls[0].system).toContain("userNamedItem");
 });
+
+test("사진 출처 단서가 llm에 들어가고 brandSource로 source를 받는다", async () => {
+  const { llm, calls } = fakeLlm({
+    recognize: { items: [rawItem({ brand: "AAPE", brandSource: "source" })], userNamedItem: false, userTargetIndex: null, maxPrice: null, minPrice: null, color: null },
+  });
+  const r = await recognize({ frames: [await jpeg()], sourceClues: ["AAPE TAPS ALPHA DRIVE ONE - AAPE.COM / AAPE.COM", "에이프(@aape) 화보 / Instagram"] }, llm);
+  const text = calls[0].content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
+  expect(text).toContain("사진 출처 단서");
+  expect(text).toContain("AAPE TAPS ALPHA DRIVE ONE - AAPE.COM / AAPE.COM");
+  expect(r.recognition.items[0]).toMatchObject({ brand: "AAPE", brandSource: "source" });
+  expect(calls[0].system).toContain("사진 출처 단서");
+});
+
+test("출처 단서가 없으면 그 항목을 넣지 않는다", async () => {
+  const { llm, calls } = fakeLlm({ recognize: { items: [], userNamedItem: false, userTargetIndex: null, maxPrice: null, minPrice: null, color: null } });
+  await recognize({ frames: [await jpeg()] }, llm);
+  const text = calls[0].content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
+  expect(text).not.toContain("사진 출처 단서");
+});

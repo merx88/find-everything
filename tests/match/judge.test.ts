@@ -128,3 +128,11 @@ test("브랜드 단서와 다른 브랜드의 쇼핑 후보는 same으로 인정
   const r = await judge(item({ brand: "브랜드A", productName: "하프코트", exactQuery: "Brand A half coat" }), crop, listings, llm, okFetch);
   expect(r.judged.map((x) => [x.key, x.verdict])).toEqual([["ok", "same"], ["other", "similar"], ["en", "same"], ["lens", "same"]]);
 });
+
+test("사진 전체로 찾은 후보는 따로 표시하고, same을 그대로 인정한다", async () => {
+  const { llm, calls } = fakeLlm({ verify: out([res(1, "same")]) });
+  const r = await judge(item(), crop, [listing("s", { origin: "lens_scene", title: "AAPE 카모 집업", seller: "AAPE.COM" })], llm, okFetch);
+  const text = calls[0].content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
+  expect(text).toContain("후보 1 [렌즈·사진 전체]: AAPE 카모 집업 / AAPE.COM");
+  expect(r.judged[0].verdict).toBe("same");
+});

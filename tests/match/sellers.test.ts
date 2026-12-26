@@ -142,3 +142,8 @@ test("extraPrices: 다른 상품의 더 싼 가격이 붙지 않는다", () => {
   const r = buildSellers([j({ seller: "무신사" })], [hit({ seller: "무신사", title: "마르디 메크르디 키즈 로고 스웨트셔츠", price: 39000 }), hit({ seller: "무신사", title: "마르디 메크르디 플라워마르디 스웨트셔츠 오트밀", price: 89000 })], p, {}, null);
   expect(r.sellers[0].price).toBe(89000);
 });
+
+test("사진 전체로 찾은 후보의 링크도 판매처의 직접 링크가 된다", () => {
+  const r = buildSellers([shop({ seller: "AAPE", price: 329000 }), j({ origin: "lens_scene", seller: "AAPE", link: "https://aape.com/p/1", title: "장면 제목" })], [], id, {}, null);
+  expect(r.sellers).toEqual([expect.objectContaining({ name: "AAPE", link: "https://aape.com/p/1", price: 329000, title: "장면 제목" })]);
+});

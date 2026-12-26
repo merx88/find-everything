@@ -9,7 +9,7 @@ import type { EngineResult, Trace } from "../src/types.js";
 import { jpeg } from "./helpers/fixtures.js";
 
 const trace: Trace = {
-  requestId: "r1", steps: [], warnings: [], recognition: null, candidateCount: 0, judged: [],
+  requestId: "r1", steps: [], warnings: [], recognition: null, sourceClues: [], candidateCount: 0, judged: [],
   answer: null, costKrw: 0, error: null, models: {},
 };
 const result: EngineResult = { messages: [{ type: "text", text: "찾는 중이에요 👀" }], trace };
@@ -238,4 +238,21 @@ describe("공개 전용 서버 (lens용)", () => {
     expect((await pub.request("/api/request", { method: "POST", body: form({ text: "x" }) })).status).toBe(404);
     expect((await pub.request("/media/public-crops/..%2F..%2Ffe.db")).status).toBe(400);
   });
+});
+
+test("buildEngine의 공개 도구: 사진을 올리고 주소를 돌려주며, 지우면 파일이 사라진다", async () => {
+  const { createPublisher } = await import("../src/server.js");
+  const publisher = createPublisher(loadConfig({ FE_DATA_DIR: dir, PUBLIC_BASE_URL: "https://pub.example" }))!;
+  const url = await publisher.put(Buffer.from("crop-bytes"), "crop");
+  expect(url).toMatch(/^https:\/\/pub\.example\/media\/public-crops\/crop-[0-9a-f-]+\.jpg$/);
+  const file = join(dir, "public-crops", url.split("/").pop()!);
+  expect(existsSync(file)).toBe(true);
+  await publisher.remove(url);
+  expect(existsSync(file)).toBe(false);
+  // 이 폴더 밖을 가리키는 주소는 건드리지 않는다
+  writeFileSync(join(dir, "keep.txt"), "x");
+  await publisher.remove("https://pub.example/media/public-crops/..%2Fkeep.txt");
+  await publisher.remove("https://elsewhere.example/keep.txt");
+  expect(existsSync(join(dir, "keep.txt"))).toBe(true);
+  expect(createPublisher(loadConfig({ FE_DATA_DIR: dir }))).toBeNull();
 });

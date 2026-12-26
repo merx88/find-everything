@@ -18,7 +18,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const failed = (sampleId: string, error: string): EngineResult => ({
   messages: [],
   trace: {
-    requestId: `eval-${sampleId}`, steps: [], warnings: [], recognition: null, candidateCount: 0,
+    requestId: `eval-${sampleId}`, steps: [], warnings: [], recognition: null, sourceClues: [], candidateCount: 0,
     judged: [], answer: null, costKrw: 0, error, models: {},
   },
 });
