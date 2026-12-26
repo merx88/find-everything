@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LinkConverter } from "../src/affiliate/converters.js";
@@ -179,7 +179,7 @@ test("같은 상품: 판매처 카드와 더 저렴한 비슷한 상품", async 
     ["[프리미엄] 울 하프코트 B", "39,000원 · 지그재그", "https://zigzag.kr/catalog/2"],
   ]);
   expect(r.trace.steps.map((s) => s.name)).toEqual(["frames", "scene", "recognize", "collect", "judge", "select", "links", "compose"]);
-  expect(r.trace.costKrw).toBeCloseTo(20 + (3 + 3 + 2 + 2 + 2) * 1.4);
+  expect(r.trace.costKrw).toBeCloseTo(30 + (3 + 3 + 2 + 2 + 2) * 1.4);
   expect(r.trace.models).toEqual({ recognize: "fake/recognize", verify: "fake/verify" });
   expect(r.trace.candidateCount).toBe(6);
   expect(r.trace.answer).toMatchObject({ kind: "found", identified: { brand: "브랜드A", productName: "하프코트" }, similarAllCheaper: true });
@@ -208,10 +208,22 @@ test("비슷한 상품만: 가격대별 3칸", async () => {
   expect(w.store.listRecords(1)[0].sameFound).toBe(false);
 });
 
-test("직접 링크도 구글 상품 페이지 링크도 없는 카드는 뺀다", async () => {
-  const w = setup({ recognize: recognition([rawItem()]), shopping: { "베이지 울 하프코트": [shopHit("A", "에이블리", 19900, null), shopHit("B", "지그재그", 39000)] } });
+test("직접 링크도 구글 상품 페이지 링크도 없으면 구글 쇼핑에서 그 상품을 찾는 링크를 쓴다 (카드를 버리지 않는다)", async () => {
+  const w = setup({ recognize: recognition([rawItem()]), shopping: { "베이지 울 하프코트": [shopHit("울 코트 A", "작은가게", 19900, null), shopHit("B", "지그재그", 39000)] } });
   const r = await w.engine.handle(mediaReq());
-  expect(cardSets(r)[0].map((c) => c.title)).toEqual(["[프리미엄] B"]);
+  expect(cardSets(r)[0].map((c) => [c.title, c.url])).toEqual([
+    ["[가성비] 울 코트 A", `https://www.google.com/search?udm=28&gl=kr&hl=ko&q=${encodeURIComponent("울 코트 A 작은가게")}`],
+    ["[프리미엄] B", "https://www.google.com/search?prd=B"],
+  ]);
+});
+
+test("판매처도 링크를 못 찾으면 구글 쇼핑에서 찾는 링크를 쓴다", async () => {
+  const w = setup(sameWorld({ noPublish: true, shopping: { "브랜드A 하프코트": [shopHit("브랜드A 하프코트 정품", "무신사", 89000, null)], "베이지 울 하프코트": [] } }));
+  const r = await w.engine.handle(mediaReq());
+  expect(cardSets(r)[0].map((c) => [c.title, c.subtitle, c.url])).toEqual([
+    ["무신사", "89,000원", `https://www.google.com/search?udm=28&gl=kr&hl=ko&q=${encodeURIComponent("브랜드A 하프코트 정품 무신사")}`],
+  ]);
+  expect(r.trace.answer).toMatchObject({ sellers: [{ name: "무신사", direct: false }] });
 });
 
 test("publish가 없으면 렌즈를 건너뛰고 경고를 남기며 쇼핑만으로 답한다", async () => {
@@ -455,7 +467,8 @@ test("시간 초과: 오류 문구, 취소 신호, 늦은 작업은 아무것도
 test("정상 처리에서는 취소 신호가 꺼진 채로 전달된다", async () => {
   const w = setup(sameWorld());
   await w.engine.handle(mediaReq());
-  expect(w.llmCalls.map((c) => c.signal?.aborted)).toEqual([false, false]);
+  // 옷 인식 1번 + 판정 2번(같은 상품 후보, 비슷한 상품 후보)
+  expect(w.llmCalls.map((c) => c.signal?.aborted)).toEqual([false, false, false]);
 });
 
 test("AI 오류는 오류 문구", async () => {
@@ -508,8 +521,7 @@ test("send가 실패해도 처리는 끝까지 간다", async () => {
   expect(r.trace.warnings.some((x) => x.includes("전송 실패"))).toBe(true);
 });
 
-test("보여 주지 못한 판매처의 가격을 '더 저렴하게'의 기준으로 쓰지 않는다", async () => {
-  // 무신사 가격은 알지만 직접 링크도 구글 상품 페이지 링크도 없어 카드로 보여 줄 수 없다
+test("링크를 못 찾은 판매처도 보여 주고, 그 가격이 '더 저렴하게'의 기준이 된다", async () => {
   const w = setup(sameWorld({
     noPublish: true,
     shopping: {
@@ -518,23 +530,22 @@ test("보여 주지 못한 판매처의 가격을 '더 저렴하게'의 기준�
     },
   }));
   const r = await w.engine.handle(mediaReq());
-  expect(texts(r)).toEqual([MSG.ack, `${MSG.identifiedNoSeller}\n브랜드A · 하프코트\n${MSG.noSellerNow}`, MSG.similarAlso, "(cards)", MSG.others]);
-  // 기준 가격이 없으므로 150,000원짜리도 비슷한 상품으로 남는다
-  expect(cardSets(r)[0].map((c) => c.subtitle)).toEqual(["19,900원 · 에이블리", "150,000원 · SSG"]);
+  expect(cardSets(r)[0].map((c) => [c.title, c.subtitle])).toEqual([["무신사", "89,000원"]]);
+  // 89,000원보다 싼 것만 비슷한 상품으로 남는다
+  expect(cardSets(r)[1].map((c) => c.subtitle)).toEqual(["19,900원 · 에이블리"]);
 });
 
-test("판매처 5곳 상한은 링크가 없는 곳을 뺀 뒤에 적용한다", async () => {
+test("판매처는 5곳까지만 보여 준다 (링크가 없던 곳도 센다)", async () => {
   const names = ["가몰", "나몰", "다몰", "라몰", "마몰", "바몰"];
   const w = setup({
     recognize: recognition([brandedCoat]),
     noPublish: true,
-    // 첫 판매처는 링크가 전혀 없어 빠지고, 나머지 다섯 곳이 보여야 한다
     shopping: { "브랜드A 하프코트": names.slice(0, 4).map((n, i) => shopHit(`브랜드A 하프코트 ${n}`, n, 50000 + i * 1000, i === 0 ? null : `https://www.google.com/search?prd=${i}`)) },
     lens: [],
     verdicts: Object.fromEntries(names.map((n) => [`브랜드A 하프코트 ${n}`, { verdict: "same" }])),
   });
   const r = await w.engine.handle(mediaReq());
-  expect(cardSets(r)[0].map((c) => c.title)).toEqual(["나몰", "다몰", "라몰"]);
+  expect(cardSets(r)[0].map((c) => c.title)).toEqual(["가몰", "나몰", "다몰", "라몰"]);
 });
 
 test("판정에 보내지 않은 같은 상품 검색 결과의 가격도 판매처에 붙는다", async () => {
@@ -605,4 +616,35 @@ test("시간 초과로 끝나도 공개했던 사진은 지운다", async () => 
   await w.engine.handle(mediaReq());
   expect(w.calls.removed).toEqual(w.calls.published);
   expect(w.calls.published.length).toBeGreaterThanOrEqual(1);
+});
+
+test("같은 상품 검색을 했어도 가격을 하나도 못 붙였고 AI가 알아낸 이름이 다르면, 그 이름으로 가격을 한 번 더 찾는다", async () => {
+  const w = setup({
+    recognize: recognition([rawItem({ label: "집업 후디", category: "집업 후디", brand: "AAPE", brandSource: "source", queries: ["핑크 카모 집업 후디"] })]),
+    lens: [lensHit("에이프(AAPE) AAPER 카모 집업 후디", "무신사", "https://www.musinsa.com/products/7662169")],
+    verdicts: { "에이프(AAPE) AAPER 카모 집업 후디": { verdict: "same" } },
+    judgeName: { brand: "AAPE", productName: "AAPER 카모 집업 후디 (핑크/레드 카모)" },
+    shopping: {
+      "AAPE 집업 후디": [shopHit("AAPEUNVS 후드 다운 재킷", "aape.com", 780000)],
+      "AAPE AAPER 카모 집업 후디": [shopHit("에이프AAPE AAPER 카모 집업 후디 / AAPSWMD396XXRGRR", "무신사", 229000)],
+    },
+  });
+  const r = await w.engine.handle(mediaReq());
+  expect(w.calls.shopping).toContain("AAPE AAPER 카모 집업 후디");
+  expect(r.trace.steps.map((s) => s.name)).toContain("prices");
+  expect(cardSets(r)[0].map((c) => [c.title, c.subtitle])).toEqual([["무신사", "229,000원"]]);
+});
+
+test("AI가 알아낸 이름이 이미 검색한 이름과 같으면 가격 검색을 다시 하지 않는다", async () => {
+  const w = setup(sameWorld({ shopping: { "브랜드A 하프코트": [], "베이지 울 하프코트": [] }, judgeName: { brand: "브랜드A", productName: "하프코트" } }));
+  const r = await w.engine.handle(mediaReq());
+  expect(r.trace.steps.map((s) => s.name)).not.toContain("prices");
+  expect(w.calls.shopping.filter((q) => q === "브랜드A 하프코트")).toHaveLength(1);
+});
+
+test("렌즈에 보낸 잘라 낸 사진을 기록에 남겨 테스트 화면에서 볼 수 있게 한다", async () => {
+  const w = setup(sameWorld());
+  const r = await w.engine.handle(mediaReq());
+  expect(r.trace.cropPath).toBe(`${r.trace.requestId}/crop.jpg`);
+  expect(existsSync(join(w.dir, "media", r.trace.requestId, "crop.jpg"))).toBe(true);
 });

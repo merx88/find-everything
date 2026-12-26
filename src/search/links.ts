@@ -6,6 +6,19 @@ export interface LinkNeed {
   seller: string;
 }
 
+/**
+ * 판매처 직접 링크도 구글 상품 페이지 링크도 없을 때 쓰는 마지막 링크: 구글 쇼핑에서 그 상품 제목과 판매처로 찾은 결과 화면.
+ * 국내 작은 쇼핑몰의 쇼핑 검색 결과는 대부분 링크 없이 오기 때문에, 이것이 없으면 카드를 보여 줄 수 없다.
+ */
+export const shoppingSearchLink = (title: string, seller: string): string =>
+  `https://www.google.com/search?udm=28&gl=kr&hl=ko&q=${encodeURIComponent(`${title} ${seller}`)}`;
+
+/** 쇼핑몰의 첫 화면, 상품 목록, 후기, 검색 페이지인가. 그 상품의 페이지가 아니므로 링크로 쓰지 않는다 */
+function isListingPage(url: URL): boolean {
+  const path = url.pathname.toLowerCase();
+  return path === "/" || path === "" || /(\/list\.html|\/category\/|\/categories\/|\/search|\/review|\/brand\/|\/brands\/|\/keywords\/)/.test(path);
+}
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
@@ -30,7 +43,7 @@ export async function findDirectLinks(
           } catch {
             continue;
           }
-          if ((url.protocol === "https:" || url.protocol === "http:") && hostMatchesSeller(url.host, need.seller)) return hit.link;
+          if ((url.protocol === "https:" || url.protocol === "http:") && hostMatchesSeller(url.host, need.seller) && !isListingPage(url)) return hit.link;
         }
         return null;
       } catch (e) {

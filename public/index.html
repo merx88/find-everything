@@ -190,6 +190,10 @@ function showTrace(trace, totalMs) {
     box.append(el("h3", { text: "경고" }));
     box.append(el("ul", { class: "warn" }, trace.warnings.map((w) => el("li", { text: w }))));
   }
+  if (trace.cropPath) {
+    box.append(el("h3", { text: "잘라 낸 사진 (AI가 잡은 영역. 이 사진으로 렌즈 검색을 합니다)" }));
+    box.append(el("img", { src: `/media/${trace.cropPath}`, alt: "잘라 낸 사진", style: "max-width:220px;max-height:260px;border-radius:8px;border:1px solid #ddd" }));
+  }
   if (trace.sourceClues?.length) {
     box.append(el("h3", { text: "사진 출처 단서 (사진 전체로 렌즈를 돌린 결과)" }));
     box.append(el("ul", {}, trace.sourceClues.map((c) => el("li", { text: c }))));

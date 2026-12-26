@@ -1,4 +1,4 @@
-import { findDirectLinks } from "../../src/search/links.js";
+import { findDirectLinks, shoppingSearchLink } from "../../src/search/links.js";
 import type { SearchProvider, WebHit } from "../../src/types.js";
 
 function provider(table: Record<string, WebHit[] | Error>) {
@@ -57,4 +57,20 @@ test("빈 목록이면 부르지 않는다", async () => {
   const { search, queries } = provider({});
   expect(await findDirectLinks([], search)).toEqual({ links: [], warnings: [], credits: 0 });
   expect(queries).toEqual([]);
+});
+
+test("구글 쇼핑에서 그 상품을 찾는 링크", () => {
+  expect(shoppingSearchLink("엔젤 카모 후드 집업 핑크-XL", "벤힛")).toBe(`https://www.google.com/search?udm=28&gl=kr&hl=ko&q=${encodeURIComponent("엔젤 카모 후드 집업 핑크-XL 벤힛")}`);
+});
+
+test("판매처 사이트라도 첫 화면, 목록, 후기, 검색 페이지는 상품 링크로 쓰지 않는다", async () => {
+  const { search } = provider({
+    "랩 카모 후드 집업 onic": [
+      hit("https://www.onic.kr/"), hit("https://www.onic.kr/product/list.html?cate_no=44&page=3"), hit("https://www.onic.kr/category/outer/24/"),
+      hit("https://www.onic.kr/search?q=camo"), hit("https://www.onic.kr/product/wrap-camo-hood/123/"),
+    ],
+    "엔젤 카모 후드 집업 무신사": [hit("https://www.musinsa.com/review/78607964"), hit("https://www.musinsa.com/review/goods/5332361"), hit("https://www.musinsa.com/category/002022?brand=a")],
+  });
+  const r = await findDirectLinks([{ title: "랩 카모 후드 집업", seller: "onic" }, { title: "엔젤 카모 후드 집업", seller: "무신사" }], search);
+  expect(r.links).toEqual(["https://www.onic.kr/product/wrap-camo-hood/123/", null]);
 });

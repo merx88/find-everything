@@ -12,7 +12,7 @@ const answerOf = (shape: Shape): Answer => {
   return { ...base, identified: null, sellers: [] };
 };
 const trace = (shape: Shape, costKrw: number): Trace => ({
-  requestId: "r", steps: [], warnings: [], recognition: null, sourceClues: [], candidateCount: 0, judged: [],
+  requestId: "r", steps: [], warnings: [], recognition: null, cropPath: null, sourceClues: [], candidateCount: 0, judged: [],
   answer: answerOf(shape), costKrw, error: null, models: {},
 });
 const res = (sampleId: string, shape: Shape, totalMs: number, costKrw: number, hasBrandClue: boolean): RunResult => ({

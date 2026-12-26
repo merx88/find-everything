@@ -6,13 +6,13 @@ import type { Llm } from "./llm/client.js";
 import { extractFrames } from "./media/frames.js";
 import { cropBox, normalizeImage, UnreadableMediaError } from "./media/image.js";
 import { judge, type ImageFetcher } from "./match/judge.js";
-import { basePriceOf, buildSellers, MAX_SELLERS } from "./match/sellers.js";
+import { basePriceOf, buildSellers, plainProductName, MAX_SELLERS } from "./match/sellers.js";
 import { pickSimilar } from "./match/similar.js";
 import { recognize } from "./recognize/recognize.js";
 import { composeAnswer } from "./reply/answer.js";
 import { MSG } from "./reply/messages.js";
 import { collect } from "./search/collect.js";
-import { findDirectLinks } from "./search/links.js";
+import { findDirectLinks, shoppingSearchLink } from "./search/links.js";
 import type { ConversationState, Store } from "./store/db.js";
 import type {
   Answer, Constraints, EngineRequest, EngineResult, Identified, Item, LensHit, OutMessage, SearchProvider, Seller, ShoppingHit, SimilarCard, Trace,
@@ -73,7 +73,7 @@ export function createEngine(deps: EngineDeps): Engine {
     const startedAt = now();
     const trace: Trace = {
       requestId: newId(), steps: [], warnings: [], recognition: null, candidateCount: 0,
-      sourceClues: [], judged: [], answer: null, costKrw: 0, error: null, models: {},
+      cropPath: null, sourceClues: [], judged: [], answer: null, costKrw: 0, error: null, models: {},
     };
     const messages: OutMessage[] = [];
     let closed = false; // 끝난 요청이 메시지를 더 보내지 못하게 한다
@@ -137,6 +137,8 @@ export function createEngine(deps: EngineDeps): Engine {
       const item = state.recognition.items.find((i) => i.id === state.targetId)!;
       target = item;
       const crop = await cropBox(frames[item.frameIndex] ?? frames[0], item.box);
+      trace.cropPath = await store.saveCrop(trace.requestId, crop);
+      guard();
       const { color } = state.constraints;
 
       // 렌즈에는 잘라 낸 물건 사진의 공개 주소가 필요하다
@@ -170,13 +172,16 @@ export function createEngine(deps: EngineDeps): Engine {
         identified = judgement.identified;
       }
 
-      // 상품 이름은 알아냈는데 그 이름으로 쇼핑 검색을 아직 안 했으면, 판매처에 붙일 가격을 한 번 더 찾는다
+      // 판매처는 찾았는데 가격을 하나도 못 붙였으면, AI가 알아낸 상품 이름으로 쇼핑 검색을 한 번 더 해 가격을 찾는다.
+      // 처음의 같은 상품 검색은 이름을 알기 전에 한 것이라 엉뚱한 상품만 나왔을 수 있다. 같은 검색어면 다시 하지 않는다.
       let extraPrices: ShoppingHit[] = [];
       const known = identified;
-      if (known && !collected.exactSearched && trace.judged.some((j) => j.verdict === "same")) {
+      const priceQuery = known ? `${known.brand} ${plainProductName(known.productName)}`.trim() : null;
+      const firstPick = buildSellers(trace.judged, collected.priceHits, identified, state.constraints, item.brand).sellers;
+      if (priceQuery && priceQuery !== collected.exactQuery && firstPick.length > 0 && firstPick.every((s) => s.price === null)) {
         extraPrices = await timed("prices", async () => {
           try {
-            const result = await deps.search.shopping(`${known.brand} ${known.productName}`);
+            const result = await deps.search.shopping(priceQuery);
             addCredits(result.credits);
             return result.hits;
           } catch (e) {
@@ -202,8 +207,7 @@ export function createEngine(deps: EngineDeps): Engine {
         for (const d of drafts) {
           const lookedUp = lookups.includes(d) ? sellerLinks.links[lookups.indexOf(d)] : null;
           const direct = d.link ?? lookedUp;
-          const link = direct ?? d.googleLink;
-          if (!link) continue; // 링크가 하나도 없는 판매처는 보여 줄 수 없다
+          const link = direct ?? d.googleLink ?? shoppingSearchLink(d.title, d.name);
           linked.push({ name: d.name, link, direct: direct !== null, price: d.price, imageUrl: d.imageUrl, kind: d.kind, overseas: d.overseas });
         }
         const sellerList = linked.slice(0, MAX_SELLERS);
@@ -213,12 +217,15 @@ export function createEngine(deps: EngineDeps): Engine {
         const similarLinks = await findDirectLinks(similarPick.cards.map((c) => ({ title: c.listing.title, seller: c.listing.seller })), deps.search);
         trace.warnings.push(...similarLinks.warnings);
         addCredits(similarLinks.credits);
-        const similarList: SimilarCard[] = [];
-        similarPick.cards.forEach((c, i) => {
-          const link = similarLinks.links[i] ?? c.listing.googleLink;
-          if (!link) return;
-          similarList.push({ label: c.label, title: c.listing.title, seller: c.listing.seller, price: c.listing.price!, imageUrl: c.listing.imageUrl, link });
-        });
+        // 직접 링크 → 구글 상품 페이지 링크 → 구글 쇼핑에서 그 상품을 찾는 링크 순으로 쓴다
+        const similarList: SimilarCard[] = similarPick.cards.map((c, i) => ({
+          label: c.label,
+          title: c.listing.title,
+          seller: c.listing.seller,
+          price: c.listing.price!,
+          imageUrl: c.listing.imageUrl,
+          link: similarLinks.links[i] ?? c.listing.googleLink ?? shoppingSearchLink(c.listing.title, c.listing.seller),
+        }));
         return { sellers: sellerList, similar: similarList, similarAllCheaper: similarPick.allCheaper };
       });
 

@@ -147,3 +147,10 @@ test("사진 전체로 찾은 후보의 링크도 판매처의 직접 링크가 
   const r = buildSellers([shop({ seller: "AAPE", price: 329000 }), j({ origin: "lens_scene", seller: "AAPE", link: "https://aape.com/p/1", title: "장면 제목" })], [], id, {}, null);
   expect(r.sellers).toEqual([expect.objectContaining({ name: "AAPE", link: "https://aape.com/p/1", price: 329000, title: "장면 제목" })]);
 });
+
+test("상품명의 괄호 속 설명(색 등)은 제목 맞추기에서 뺀다", () => {
+  const id2 = { brand: "AAPE", productName: "AAPER 카모 집업 후디 (핑크/레드 카모)" };
+  expect(titleMatchesProduct("에이프AAPE AAPER 카모 집업 후디 / AAPSWMD396XXRGRR", id2)).toBe(true);
+  expect(titleMatchesProduct("에이프AAPE Moonface 집업 후디", id2)).toBe(false);
+  expect(titleMatchesProduct("아무 제목", { brand: "A", productName: "(색만 있음)" })).toBe(false);
+});

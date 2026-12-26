@@ -33,6 +33,8 @@ export interface RequestRecord {
 export interface Store {
   saveFrames(requestId: string, frames: Buffer[]): Promise<string[]>;
   loadFrames(paths: string[]): Promise<Buffer[]>;
+  /** 잘라 낸 사진을 저장하고 /media/ 아래의 상대 경로를 돌려준다 */
+  saveCrop(requestId: string, jpeg: Buffer): Promise<string>;
   /** 24시간이 지난 기억은 null */
   getConversation(userId: string, now: number): ConversationState | null;
   putConversation(userId: string, state: ConversationState): void;
@@ -100,6 +102,13 @@ export function openStore(dataDir: string): Store {
           return path;
         }),
       );
+    },
+
+    async saveCrop(requestId, jpeg) {
+      const dir = join(dataDir, "media", requestId);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "crop.jpg"), jpeg);
+      return `${requestId}/crop.jpg`;
     },
 
     loadFrames(paths) {

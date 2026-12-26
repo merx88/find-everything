@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Llm, LlmContent } from "../llm/client.js";
 import { thumbnail } from "../media/image.js";
-import { isResaleSeller, isUsedSeller } from "../search/malls.js";
+import { isResaleSeller, isUsedSeller, isNonProductPath } from "../search/malls.js";
 import type { Identified, Item, JudgedListing, Listing, PageKind } from "../types.js";
 
 /** 후보 상품 사진을 내려받는다 (제한 시간 3초) */
@@ -94,7 +94,7 @@ export async function judge(
   });
   if (usable.length === 0) return { judged: [], identified: fromCaption, warnings, costKrw: 0, model: null };
 
-  const content: LlmContent[] = [
+  const head: LlmContent[] = [
     {
       type: "text",
       text:
@@ -104,18 +104,43 @@ export async function judge(
     },
     { type: "image", jpeg: crop },
   ];
-  usable.forEach(({ listing, photo }, i) => {
-    content.push(
-      { type: "text", text: `후보 ${i + 1} [${ORIGIN_TEXT[listing.origin]}]: ${listing.title} / ${listing.seller}` },
-      { type: "image", jpeg: photo },
-    );
-  });
+  type Usable = (typeof usable)[number];
+  const ask = async (group: Usable[]) => {
+    const content = [...head];
+    group.forEach(({ listing, photo }, i) => {
+      content.push(
+        { type: "text", text: `후보 ${i + 1} [${ORIGIN_TEXT[listing.origin]}]: ${listing.title} / ${listing.seller}` },
+        { type: "image", jpeg: photo },
+      );
+    });
+    const { data, costKrw, model } = await llm.call({ step: "verify", system: SYSTEM, content, schema: JudgeOutput, schemaName: "judgement", signal: opts.signal });
+    const byIndex = new Map(data.results.map((r) => [r.index, r]));
+    return { data, costKrw, model, results: new Map(group.map(({ listing }, i) => [listing.key, byIndex.get(i + 1)])) };
+  };
 
-  const { data, costKrw, model } = await llm.call({ step: "verify", system: SYSTEM, content, schema: JudgeOutput, schemaName: "judgement", signal: opts.signal });
-  const byIndex = new Map(data.results.map((r) => [r.index, r]));
+  // "같은 상품인가"를 가릴 후보(렌즈, 브랜드 단서 쇼핑)와 "비슷한가"만 볼 후보(키워드 쇼핑)를 따로, 동시에 물어본다.
+  // 한 번에 스무 개 넘게 물으면 뒤쪽 후보의 판정이 거칠어지고, 나눠 물으면 더 빨리 끝난다.
+  const mainGroup = usable.filter((u) => u.listing.origin !== "shopping_similar");
+  const similarGroup = usable.filter((u) => u.listing.origin === "shopping_similar");
+  const [main, similar] = await Promise.all([
+    mainGroup.length > 0 ? ask(mainGroup) : null,
+    similarGroup.length > 0
+      ? ask(similarGroup).catch((e) => {
+          // 같은 상품 쪽 결과가 있으면 비슷한 상품 쪽 실패는 경고로만 남긴다. 그쪽뿐이었다면 실패다
+          if (mainGroup.length === 0 || opts.signal?.aborted) throw e;
+          warnings.push(`비슷한 상품 판정 실패: ${message(e)}`);
+          return null;
+        })
+      : null,
+  ]);
+  const answered = usable.filter((u) => (u.listing.origin === "shopping_similar" ? similar : main) !== null);
+  const resultOf = (listing: Listing) => (listing.origin === "shopping_similar" ? similar : main)?.results.get(listing.key);
+  const data = main?.data ?? { brand: null, productName: null };
+  const costKrw = (main?.costKrw ?? 0) + (similar?.costKrw ?? 0);
+  const model = main?.model ?? similar?.model ?? null;
 
-  const judged: JudgedListing[] = usable.map(({ listing }, i) => {
-    const r = byIndex.get(i + 1);
+  const judged: JudgedListing[] = answered.map(({ listing }) => {
+    const r = resultOf(listing);
     if (!r) return { ...listing, verdict: "unrelated", sameColor: false, similarity: 0, pageKind: "other", overseas: false };
     // 키워드 쇼핑 검색으로 나온 후보는 "같은 상품"의 근거가 없으므로 비슷함으로 내린다
     // 브랜드 단서로 찾은 쇼핑 후보라도 제목의 브랜드가 다르면 같은 상품일 수 없다
@@ -124,6 +149,7 @@ export async function judge(
     let pageKind: PageKind = r.pageKind;
     if (isUsedSeller(listing)) pageKind = "used";
     else if (isResaleSeller(listing.seller)) pageKind = "resale";
+    else if (listing.link && isNonProductPath(listing.link)) pageKind = "other";
     let overseas = r.overseas;
     if (listing.link) {
       try {

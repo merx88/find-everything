@@ -201,3 +201,29 @@ test("잘라 낸 사진 주소가 없어도 사진 전체 결과는 쓴다", asy
   expect(calls.lens).toEqual([]);
   expect(r.listings.map((l) => l.origin)).toEqual(["lens_scene"]);
 });
+
+test("SNS 글은 렌즈 후보 자리를 차지하지 않아, 뒤쪽에 있는 판매 페이지까지 후보가 된다", async () => {
+  const social = (n: number, host: string) => lensHit(n, { seller: host, link: `https://${host}/post/${n}` });
+  const { search } = provider({
+    lens: [social(1, "x.com"), social(2, "www.instagram.com"), social(3, "x.com"), social(4, "www.threads.com"), ...many(8, (i) => lensHit(10 + i))],
+  });
+  const scene = [social(5, "x.com"), social(6, "www.instagram.com"), social(7, "www.youtube.com"), social(8, "x.com"), lensHit(30), lensHit(31)];
+  const r = await collect(item({ queries: [] }), "https://pub/c.jpg", {}, null, scene, deps(search));
+  expect(r.listings.map((l) => [l.origin, l.title])).toEqual([
+    ["lens_scene", "렌즈 30"], ["lens_scene", "렌즈 31"],
+    ...many(8, (i) => ["lens", `렌즈 ${10 + i}`]),
+  ]);
+});
+
+test("같은 사이트의 렌즈 결과는 2개까지만 후보로 쓴다", async () => {
+  const same = (n: number) => lensHit(n, { seller: "Farfetch", link: `https://www.farfetch.com/shopping/item-${n}` });
+  const { search } = provider({ lens: [same(1), same(2), same(3), same(4), lensHit(5), lensHit(6)] });
+  const r = await collect(item({ queries: [] }), "https://pub/c.jpg", {}, null, [same(7)], deps(search));
+  expect(r.listings.map((l) => l.title)).toEqual(["렌즈 7", "렌즈 1", "렌즈 5", "렌즈 6"]);
+});
+
+test("같은 상품 검색에 쓴 검색어를 돌려준다", async () => {
+  const { search } = provider({});
+  expect((await collect(coat, null, {}, null, [], deps(search))).exactQuery).toBe("브랜드A 하프코트");
+  expect((await collect(item({ queries: ["q"] }), null, {}, null, [], deps(search))).exactQuery).toBeNull();
+});

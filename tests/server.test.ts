@@ -9,7 +9,7 @@ import type { EngineResult, Trace } from "../src/types.js";
 import { jpeg } from "./helpers/fixtures.js";
 
 const trace: Trace = {
-  requestId: "r1", steps: [], warnings: [], recognition: null, sourceClues: [], candidateCount: 0, judged: [],
+  requestId: "r1", steps: [], warnings: [], recognition: null, cropPath: null, sourceClues: [], candidateCount: 0, judged: [],
   answer: null, costKrw: 0, error: null, models: {},
 };
 const result: EngineResult = { messages: [{ type: "text", text: "찾는 중이에요 👀" }], trace };

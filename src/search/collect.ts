@@ -1,5 +1,5 @@
 import type { Constraints, Item, LensHit, Listing, SearchProvider, ShoppingHit } from "../types.js";
-import { isOverseasListing, isUsedSeller } from "./malls.js";
+import { isNonStorePage, isOverseasListing, isUsedSeller } from "./malls.js";
 
 export interface CollectDeps {
   search: SearchProvider;
@@ -11,6 +11,8 @@ export interface Collected {
   listings: Listing[];
   /** 같은 상품을 찾는 쇼핑 검색을 실제로 했는가 (했으면 가격 보충 검색을 다시 하지 않는다) */
   exactSearched: boolean;
+  /** 같은 상품 검색에 쓴 검색어. 하지 않았으면 null */
+  exactQuery: string | null;
   /** 같은 상품 검색 결과 중 판정에 보내지 않은 것. 판매처에 가격을 붙이는 데만 쓴다 */
   priceHits: ShoppingHit[];
   warnings: string[];
@@ -18,10 +20,12 @@ export interface Collected {
 }
 
 const MAX_LENS = 8;
-/** 사진 전체로 찾은 결과 중 후보로 쓸 수. 이 결과가 있으면 잘라 낸 사진 결과는 6개로 줄인다 */
+/** 사진 전체로 찾은 결과 중 후보로 쓸 수. 렌즈 후보는 둘을 합쳐 10개까지다 */
 const MAX_SCENE = 4;
-const MAX_LENS_WITH_SCENE = 6;
+const MAX_LENS_TOTAL = 10;
 const MAX_EXACT = 4;
+/** 한 사이트의 렌즈 결과가 후보 자리를 독차지하지 않게 한다 */
+const MAX_LENS_PER_SITE = 2;
 const MAX_SIMILAR_QUERIES = 2;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -98,11 +102,23 @@ export async function collect(
   });
 
   const seenLinks = new Set<string>(); // 같은 페이지가 사진 전체 결과와 잘라 낸 사진 결과 양쪽에 나오면 한 번만
+  const perSite = new Map<string, number>();
+  const siteOf = (link: string) => {
+    try {
+      return new URL(link).hostname.replace(/^(www|m)\./, "");
+    } catch {
+      return link;
+    }
+  };
+  // 렌즈 결과의 앞쪽은 SNS 글인 경우가 많다. 그런 글은 건너뛰어 뒤쪽의 판매 페이지까지 후보가 되게 한다
   const addLens = (hits: LensHit[], origin: "lens" | "lens_scene", max: number) => {
     let added = 0;
     for (const hit of hits) {
       if (added >= max) break;
-      if (isUsedSeller(hit) || seenLinks.has(hit.link)) continue;
+      if (isUsedSeller(hit) || isNonStorePage(hit.link) || seenLinks.has(hit.link)) continue;
+      const site = siteOf(hit.link);
+      if ((perSite.get(site) ?? 0) >= MAX_LENS_PER_SITE) continue;
+      perSite.set(site, (perSite.get(site) ?? 0) + 1);
       seenLinks.add(hit.link);
       const key = `${origin}:${hit.link}`;
       listings.set(key, { key, origin, title: hit.title, seller: hit.seller, link: hit.link, googleLink: null, price: null, imageUrl: hit.thumbnailUrl });
@@ -111,7 +127,7 @@ export async function collect(
     return added;
   };
   const sceneAdded = addLens(sceneHits, "lens_scene", MAX_SCENE);
-  addLens(lensHits, "lens", sceneAdded > 0 ? MAX_LENS_WITH_SCENE : MAX_LENS);
+  addLens(lensHits, "lens", Math.min(MAX_LENS, MAX_LENS_TOTAL - sceneAdded));
 
   const usableExact = (exactHits ?? []).filter((h) => !isUsedSeller(h));
   for (const hit of usableExact.slice(0, MAX_EXACT)) {
@@ -140,5 +156,5 @@ export async function collect(
     }
   }
 
-  return { listings: [...listings.values()], exactSearched: exactHits !== null, priceHits: usableExact.slice(MAX_EXACT), warnings, credits };
+  return { listings: [...listings.values()], exactSearched: exactHits !== null, exactQuery: exactHits !== null ? exactQuery : null, priceHits: usableExact.slice(MAX_EXACT), warnings, credits };
 }

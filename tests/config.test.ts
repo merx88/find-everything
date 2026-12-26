@@ -6,7 +6,7 @@ test("기본값", () => {
   expect(c.effort).toBeNull();
   expect(c.openRouterBase).toBe("https://openrouter.ai/api/v1");
   expect(c.dailyLimit).toBe(30);
-  expect(c.verifyMax).toBe(18);
+  expect(c.verifyMax).toBe(22);
   expect(c.frameCount).toBe(6);
   expect(c.timeoutMs).toBe(60000);
   expect(c.serperApiKey).toBeNull();

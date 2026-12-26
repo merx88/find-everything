@@ -24,6 +24,40 @@ export function isExcluded(p: { title: string; mall: string }): boolean {
 }
 
 
+/** 상품을 파는 곳이 아닌 것이 확실한 사이트: SNS, 영상, 블로그, 커뮤니티, 검색 페이지 */
+const NON_STORE_HOSTS = [
+  "x.com", "twitter.com", "instagram.com", "threads.com", "threads.net", "facebook.com", "youtube.com", "youtu.be", "tiktok.com",
+  "reddit.com", "tumblr.com", "weibo.com", "weibo.cn", "sina.cn", "sina.com.cn", "xiaohongshu.com", "bilibili.com", "lemon8-app.com",
+  "blog.naver.com", "cafe.naver.com", "post.naver.com", "tistory.com", "brunch.co.kr", "dcinside.com", "theqoo.net", "namu.wiki",
+  "wikipedia.org", "search.yahoo.co.jp", "search.yahoo.com",
+];
+
+/**
+ * 링크가 SNS 글, 블로그, 검색 페이지처럼 상품을 살 수 없는 곳인가.
+ * 기사나 화보 페이지처럼 사이트만 봐서는 알 수 없는 것은 걸러 내지 않고 AI 판정에 맡긴다.
+ */
+export function isNonStorePage(link: string): boolean {
+  let host: string;
+  try {
+    host = new URL(link).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (host.split(".").includes("pinterest")) return true;
+  return NON_STORE_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
+const NON_PRODUCT_SEGMENTS = new Set(["blog", "blogs", "news", "article", "articles", "magazine", "editorial", "lookbook", "lookbooks", "campaign", "campaigns", "journal", "stories", "press"]);
+
+/** 쇼핑몰 사이트 안이라도 소식, 화보, 매거진 페이지면 상품을 살 수 있는 페이지가 아니다 */
+export function isNonProductPath(link: string): boolean {
+  try {
+    return new URL(link).pathname.toLowerCase().split("/").some((segment) => NON_PRODUCT_SEGMENTS.has(segment));
+  } catch {
+    return false;
+  }
+}
+
 const USED_SELLERS = ["번개장터", "당근", "중고나라", "후루츠패밀리", "메루카리", "mercari", "필웨이", "ebay", "poshmark", "grailed", "depop", "vinted"];
 const RESALE_SELLERS = ["kream", "stockx", "솔드아웃", "soldout", "novelship"];
 const OVERSEAS_WORDS = ["해외", "직구", "구매대행"];

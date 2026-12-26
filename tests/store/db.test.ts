@@ -32,7 +32,7 @@ const trace = (over: Partial<Trace> = {}): Trace => ({
   steps: [{ name: "recognize", ms: 1200 }],
   warnings: [],
   recognition: null,
-  sourceClues: [], candidateCount: 3,
+  cropPath: null, sourceClues: [], candidateCount: 3,
   judged: [],
   answer: null,
   costKrw: 42,

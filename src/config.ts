@@ -66,7 +66,7 @@ export function loadConfig(env: Env): Config {
     serperKrwPerCredit: num("FE_SERPER_KRW_PER_CREDIT", 1.4, 0),
     publicBaseUrl: str("PUBLIC_BASE_URL")?.replace(/\/+$/, "") ?? null,
     dailyLimit: num("FE_DAILY_LIMIT", 30, 1),
-    verifyMax: num("FE_VERIFY_MAX", 18, 1),
+    verifyMax: num("FE_VERIFY_MAX", 22, 1),
     frameCount: num("FE_FRAME_COUNT", 6, 1),
     timeoutMs: num("FE_TIMEOUT_MS", 60000, 1),
     dataDir: str("FE_DATA_DIR") ?? "./data",

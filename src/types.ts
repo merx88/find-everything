@@ -91,6 +91,8 @@ export interface Trace {
   steps: { name: string; ms: number }[];
   warnings: string[];
   recognition: Recognition | null;
+  /** 대상 품목을 잘라 낸 사진. /media/ 아래의 상대 경로 ("<요청 ID>/crop.jpg"). 테스트 화면에서 확인용 */
+  cropPath: string | null;
   /** 사진 전체로 렌즈를 돌려 얻은 출처 단서 ("제목 / 판매처") */
   sourceClues: string[];
   candidateCount: number;

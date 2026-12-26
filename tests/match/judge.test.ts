@@ -99,7 +99,7 @@ test("AI에 후보 번호, 출처, 제목, 판매처, 원하는 색, 취소 신�
   const { llm, calls } = fakeLlm({ verify: out([]) });
   const controller = new AbortController();
   await judge(item({ color: "베이지", category: "코트" }), crop,
-    [listing("a", { title: "마르디 맨투맨", seller: "무신사" }), listing("b", { origin: "shopping_similar", title: "오트밀 맨투맨", seller: "에이블리", link: null, price: 19900 })],
+    [listing("a", { title: "마르디 맨투맨", seller: "무신사" }), listing("b", { origin: "shopping_exact", title: "오트밀 맨투맨", seller: "에이블리", link: null, price: 19900 })],
     llm, okFetch, { wantedColor: "검정", signal: controller.signal });
   const text = calls[0].content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
   expect(text).toContain("후보 1 [렌즈]: 마르디 맨투맨 / 무신사");
@@ -135,4 +135,66 @@ test("사진 전체로 찾은 후보는 따로 표시하고, same을 그대로 �
   const text = calls[0].content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
   expect(text).toContain("후보 1 [렌즈·사진 전체]: AAPE 카모 집업 / AAPE.COM");
   expect(r.judged[0].verdict).toBe("same");
+});
+
+const byTitle = (verdicts: Record<string, string>, name: [string | null, string | null] = [null, null]) => (req: { content: { type: string; text?: string }[] }) => {
+  const found = req.content.flatMap((c) => (c.type === "text" ? [/^후보 (\d+) \[[^\]]+\]: (.*) \/ /.exec(c.text!)] : [])).filter(Boolean) as RegExpExecArray[];
+  return out(found.map((m) => res(Number(m[1]), verdicts[m[2]] ?? "unrelated")), ...name);
+};
+const callTexts = (c: { content: { type: string; text?: string }[] }) => c.content.filter((x) => x.type === "text").map((x) => x.text!).join("\n");
+
+test("비슷한 상품 후보는 같은 상품 후보와 따로 물어본다", async () => {
+  const listings = [
+    listing("l"), listing("s1", { origin: "shopping_similar", link: null, price: 30000 }),
+    listing("e", { origin: "shopping_exact", link: null, price: 89000 }), listing("s2", { origin: "shopping_similar", link: null, price: 40000 }),
+  ];
+  const { llm, calls } = fakeLlm({ verify: byTitle({ "상품 l": "same", "상품 e": "similar", "상품 s1": "similar", "상품 s2": "unrelated" }, ["브랜드A", "하프코트"]) });
+  const r = await judge(item({ brand: "상품" }), crop, listings, llm, okFetch);
+  expect(calls).toHaveLength(2);
+  expect(callTexts(calls[0])).toContain("후보 1 [렌즈]: 상품 l / A몰");
+  expect(callTexts(calls[0])).toContain("후보 2 [쇼핑]: 상품 e / A몰");
+  expect(callTexts(calls[0])).not.toContain("상품 s1");
+  expect(callTexts(calls[1])).toContain("후보 1 [쇼핑]: 상품 s1 / A몰");
+  expect(callTexts(calls[1])).toContain("후보 2 [쇼핑]: 상품 s2 / A몰");
+  expect(calls[1].content.filter((c) => c.type === "image")).toHaveLength(3);
+  // 결과는 원래 순서대로, 비용은 두 번의 합
+  expect(r.judged.map((j) => [j.key, j.verdict])).toEqual([["l", "same"], ["s1", "similar"], ["e", "similar"], ["s2", "unrelated"]]);
+  expect(r.costKrw).toBe(20);
+  expect(r.identified).toEqual({ brand: "브랜드A", productName: "하프코트" });
+});
+
+test("한 종류의 후보만 있으면 한 번만 물어본다", async () => {
+  const { llm, calls } = fakeLlm({ verify: byTitle({}) });
+  await judge(item(), crop, [listing("s1", { origin: "shopping_similar" }), listing("s2", { origin: "shopping_similar" })], llm, okFetch);
+  expect(calls).toHaveLength(1);
+});
+
+test("비슷한 상품 쪽 판정이 실패해도 같은 상품 쪽 결과는 쓴다", async () => {
+  const answer = byTitle({ "상품 l": "same" }, ["브랜드A", "하프코트"]);
+  const { llm } = fakeLlm({
+    verify: (req: { content: { type: string; text?: string }[] }) => {
+      if (callTexts(req).includes("상품 s1")) throw new Error("모델 오류");
+      return answer(req);
+    },
+  });
+  const r = await judge(item(), crop, [listing("l"), listing("s1", { origin: "shopping_similar" })], llm, okFetch);
+  expect(r.judged.map((j) => [j.key, j.verdict])).toEqual([["l", "same"]]);
+  expect(r.warnings.join("\n")).toMatch(/비슷한 상품 판정 실패.*모델 오류/);
+  expect(r.identified).toEqual({ brand: "브랜드A", productName: "하프코트" });
+});
+
+test("같은 상품 쪽 판정이 실패하면 오류로 끝낸다", async () => {
+  const { llm } = fakeLlm({
+    verify: (req: { content: { type: string; text?: string }[] }) => {
+      if (callTexts(req).includes("상품 l")) throw new Error("모델 오류");
+      return out([]);
+    },
+  });
+  await expect(judge(item(), crop, [listing("l"), listing("s1", { origin: "shopping_similar" })], llm, okFetch)).rejects.toThrow("모델 오류");
+});
+
+test("브랜드 사이트의 소식, 화보 페이지는 AI가 판매처라고 해도 판매 페이지로 보지 않는다", async () => {
+  const { llm } = fakeLlm({ verify: out([res(1, "same"), res(2, "same")]) });
+  const r = await judge(item(), crop, [listing("n", { link: "https://aape.com/blogs/news/campaign" }), listing("p", { link: "https://aape.com/products/zip-hoodie" })], llm, okFetch);
+  expect(r.judged.map((j) => j.pageKind)).toEqual(["other", "store"]);
 });

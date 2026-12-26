@@ -28,9 +28,12 @@ export const MAX_SELLERS = 5;
 
 const words = (s: string) => s.toLowerCase().split(/[^0-9a-z가-힣]+/).filter(Boolean);
 
+/** 상품명에서 괄호 속 설명(색, 사이즈 등)을 뺀다. AI가 "카모 집업 후디 (핑크/레드)"처럼 덧붙이는 경우가 있다 */
+export const plainProductName = (name: string): string => name.replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+
 /** 제목이 그 상품의 것인가: 상품명 낱말이 모두 제목에 들어 있어야 한다 */
 export function titleMatchesProduct(title: string, identified: Identified): boolean {
-  const nameWords = words(identified.productName);
+  const nameWords = words(plainProductName(identified.productName));
   if (nameWords.length === 0) return false;
   const compactTitle = title.toLowerCase().replace(/\s+/g, "");
   return nameWords.every((w) => compactTitle.includes(w));
