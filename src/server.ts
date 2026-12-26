@@ -13,7 +13,7 @@ import { createLlm } from "./llm/client.js";
 import { fetchImageWithTimeout } from "./match/judge.js";
 import { createSerperProvider } from "./search/serper.js";
 import { openStore, type Store } from "./store/db.js";
-import type { EngineRequest, MediaKind } from "./types.js";
+import type { EngineRequest, MediaKind, PhotoFetch } from "./types.js";
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "public");
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
@@ -31,7 +31,22 @@ const field = (v: unknown): string | undefined => (typeof v === "string" && v.tr
  * 렌즈는 이미지 주소를 받으므로, 사진을 외부에서 볼 수 있는 곳(공개 전용 서버)에 잠깐 둔다.
  * PUBLIC_BASE_URL이 없으면 null이고, 그때는 렌즈를 건너뛴다.
  */
-export function createPublisher(config: Config): Publisher | null {
+/** 공개 사진을 가져간 요청의 기록. 공개 전용 서버가 적고, 공개 도구가 읽는다 */
+export interface AccessLog {
+  record(name: string, fetch: PhotoFetch): void;
+  read(name: string): PhotoFetch[];
+  clear(name: string): void;
+}
+export function createAccessLog(): AccessLog {
+  const byName = new Map<string, PhotoFetch[]>();
+  return {
+    record: (name, fetch) => void byName.set(name, [...(byName.get(name) ?? []), fetch]),
+    read: (name) => byName.get(name) ?? [],
+    clear: (name) => void byName.delete(name),
+  };
+}
+
+export function createPublisher(config: Config, log?: AccessLog): Publisher | null {
   const publicBaseUrl = config.publicBaseUrl;
   if (!publicBaseUrl) return null;
   const dir = join(config.dataDir, "public-crops");
@@ -48,7 +63,9 @@ export function createPublisher(config: Config): Publisher | null {
       const name = url.slice(prefix.length);
       if (!SAFE_SEGMENT.test(name) || name.includes("..")) return;
       await rm(join(dir, name), { force: true });
+      log?.clear(name);
     },
+    ...(log ? { fetches: (url: string) => (url.startsWith(prefix) ? log.read(url.slice(prefix.length)) : []) } : {}),
   };
 }
 
@@ -98,14 +115,14 @@ export async function checkPublicUrl(config: Config, fetchFn: typeof fetch = fet
 }
 
 /** 실제 의존성으로 엔진을 조립한다 */
-export function buildEngine(config: Config): { engine: Engine; store: Store } {
+export function buildEngine(config: Config, log?: AccessLog): { engine: Engine; store: Store } {
   const store = openStore(config.dataDir);
   const engine = createEngine({
     config,
     llm: createLlm(config),
     store,
     search: createSerperProvider(config),
-    publisher: createPublisher(config),
+    publisher: createPublisher(config, log),
     converters: [], // 제휴 링크 변환기는 4단계에서 붙인다
     fetchImage: fetchImageWithTimeout,
   });
@@ -116,7 +133,7 @@ export function buildEngine(config: Config): { engine: Engine; store: Store } {
  * 공개 전용 서버: 렌즈(사진으로 찾기)용으로 잘라 낸 이미지만 내보낸다.
  * 터널로 외부에 여는 것은 이 서버뿐이어야 한다. 테스트 화면, 기록, 원본 장면은 여기에 없다.
  */
-export function createPublicApp(config: Config): Hono {
+export function createPublicApp(config: Config, log?: AccessLog): Hono {
   const app = new Hono();
   app.get("/media/public-crops/*", async (c) => {
     let name: string;
@@ -128,6 +145,7 @@ export function createPublicApp(config: Config): Hono {
     if (!SAFE_SEGMENT.test(name) || name.includes("..")) return c.json({ error: "잘못된 경로" }, 400);
     const path = join(config.dataDir, "public-crops", name);
     if (!existsSync(path)) return c.json({ error: "없는 파일" }, 404);
+    log?.record(name, { method: c.req.method, status: 200, agent: c.req.header("User-Agent") ?? "(없음)" });
     return c.body(await readFile(path), 200, { "Content-Type": CONTENT_TYPES[extname(name).toLowerCase()] ?? "application/octet-stream" });
   });
   return app;
@@ -274,7 +292,8 @@ async function main() {
   if (!config.serperApiKey) console.warn("SERPER_API_KEY가 없어 상품을 찾을 수 없습니다.");
   if (!config.publicBaseUrl) console.warn("PUBLIC_BASE_URL이 없어 렌즈(사진으로 찾기)를 건너뜁니다. 캡션에 브랜드가 있을 때만 같은 상품을 찾습니다.");
 
-  const { engine, store } = buildEngine(config);
+  const accessLog = createAccessLog();
+  const { engine, store } = buildEngine(config, accessLog);
   const purge = () => store.purgeMedia(Date.now()).catch((e) => console.warn(`미디어 정리 실패: ${message(e)}`));
   await purge();
   setInterval(purge, 24 * 3600_000).unref();
@@ -288,7 +307,7 @@ async function main() {
     console.log(`테스트 화면: http://localhost:${info.port}`);
   });
   if (config.publicBaseUrl) {
-    serve({ fetch: createPublicApp(config).fetch, port: config.publicPort, hostname: "127.0.0.1" }, (info) => {
+    serve({ fetch: createPublicApp(config, accessLog).fetch, port: config.publicPort, hostname: "127.0.0.1" }, (info) => {
       console.log(`공개 전용 서버(렌즈에 보낼 사진만): http://localhost:${info.port}  ← 터널은 이 포트에 걸고, 그 주소를 PUBLIC_BASE_URL에 넣습니다`);
       void checkPublicUrl(config).then((check) => (check.status === "ok" ? console.log(`공개 주소 확인: ${check.detail}`) : console.warn(`⚠ 공개 주소 확인 실패: ${check.detail}`)));
     });

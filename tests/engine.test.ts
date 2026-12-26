@@ -42,6 +42,8 @@ interface World {
   judgeName?: { brand: string; productName: string } | null;
   followup?: unknown;
   lens?: LensHit[] | Error;
+  /** 공개한 사진을 가져간 기록 */
+  fetchesByKind?: Partial<Record<"scene" | "crop", { method: string; status: number; agent: string }[]>>;
   /** 사진 전체로 렌즈를 돌렸을 때의 결과 */
   sceneLens?: LensHit[] | Error;
   shopping?: Record<string, ShoppingHit[] | Error>;
@@ -125,6 +127,7 @@ function setup(world: World) {
           async remove(url) {
             calls.removed.push(url);
           },
+          fetches: (url) => (world.fetchesByKind?.[url.includes("/scene/") ? "scene" : "crop"] ?? []),
         },
     converters: world.converters ?? [],
     fetchImage: async () => photo,
@@ -661,4 +664,22 @@ test("렌즈 결과가 있으면 그 경고는 없다", async () => {
   const w = setup(sameWorld({ sceneLens: [lensHit("화보", "브랜드A", "https://brand-a.example/look")] }));
   const r = await w.engine.handle(mediaReq());
   expect(r.trace.warnings.join("\n")).not.toMatch(/결과가 0개/);
+});
+
+test("공개한 사진을 누가 가져갔는지 기록에 남긴다", async () => {
+  const w = setup(sameWorld({ fetchesByKind: { scene: [{ method: "GET", status: 200, agent: "Google" }] } }));
+  const r = await w.engine.handle(mediaReq());
+  expect(r.trace.publicFetches).toEqual([
+    { kind: "scene", fetches: [{ method: "GET", status: 200, agent: "Google" }] },
+    { kind: "crop", fetches: [] },
+  ]);
+});
+
+test("렌즈 결과가 0개일 때 경고가 사진을 가져갔는지 여부를 알려 준다", async () => {
+  const none = setup({ recognize: recognition([rawItem()]), lens: [], sceneLens: [], shopping: {} });
+  expect((await none.engine.handle(mediaReq())).trace.warnings.join("\n")).toMatch(/사진 전체.*아무도 사진을 가져가지 않았습니다/);
+  const fetched = setup({ recognize: recognition([rawItem()]), lens: [], sceneLens: [], shopping: {}, fetchesByKind: { scene: [{ method: "GET", status: 200, agent: "Google" }], crop: [{ method: "GET", status: 200, agent: "Google" }] } });
+  const text = (await fetched.engine.handle(mediaReq())).trace.warnings.join("\n");
+  expect(text).toMatch(/사진 전체.*사진은 가져갔는데/);
+  expect(text).toMatch(/잘라 낸 사진.*사진은 가져갔는데/);
 });

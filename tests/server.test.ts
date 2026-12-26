@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.js";
 import type { Engine } from "../src/engine.js";
-import { buildEngine, checkPublicUrl, createApp, createPublicApp } from "../src/server.js";
+import { buildEngine, checkPublicUrl, createAccessLog, createApp, createPublicApp, createPublisher } from "../src/server.js";
 import { openStore, type Store } from "../src/store/db.js";
 import type { EngineResult, Trace } from "../src/types.js";
 import { jpeg } from "./helpers/fixtures.js";
 
 const trace: Trace = {
-  requestId: "r1", steps: [], warnings: [], recognition: null, cropPath: null, sourceClues: [], candidateCount: 0, judged: [],
+  requestId: "r1", steps: [], warnings: [], recognition: null, cropPath: null, publicFetches: [], sourceClues: [], candidateCount: 0, judged: [],
   answer: null, costKrw: 0, error: null, models: {},
 };
 const result: EngineResult = { messages: [{ type: "text", text: "찾는 중이에요 👀" }], trace };
@@ -303,4 +303,24 @@ describe("공개 주소 확인", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ publicUrl: { status: "fail" } });
   });
+});
+
+test("공개 사진을 누가 가져갔는지 기록한다 (검색 서비스가 사진을 실제로 받아 갔는지 보기 위해)", async () => {
+  const config = loadConfig({ FE_DATA_DIR: dir, PUBLIC_BASE_URL: "https://pub.example" });
+  const log = createAccessLog();
+  const publisher = createPublisher(config, log)!;
+  const publicApp = createPublicApp(config, log);
+  const url = await publisher.put(Buffer.from("scene-bytes"), "scene");
+  const path = new URL(url).pathname;
+  expect(publisher.fetches!(url)).toEqual([]);
+  await publicApp.request(path, { headers: { "User-Agent": "Google-Lens-Fetcher/1.0" } });
+  await publicApp.request(path, { method: "HEAD" });
+  await publicApp.request("/media/public-crops/scene-00000000-0000-0000-0000-000000000000.jpg", { headers: { "User-Agent": "someone" } });
+  expect(publisher.fetches!(url)).toEqual([
+    { method: "GET", status: 200, agent: "Google-Lens-Fetcher/1.0" },
+    { method: "HEAD", status: 200, agent: "(없음)" },
+  ]);
+  // 지우면 기록도 지운다
+  await publisher.remove(url);
+  expect(publisher.fetches!(url)).toEqual([]);
 });

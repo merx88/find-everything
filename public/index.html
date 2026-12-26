@@ -214,6 +214,13 @@ function showTrace(trace, totalMs) {
     box.append(el("h3", { text: "잘라 낸 사진 (AI가 잡은 영역. 이 사진으로 렌즈 검색을 합니다)" }));
     box.append(el("img", { src: `/media/${trace.cropPath}`, alt: "잘라 낸 사진", style: "max-width:220px;max-height:260px;border-radius:8px;border:1px solid #ddd" }));
   }
+  if (trace.publicFetches?.length) {
+    box.append(el("h3", { text: "렌즈에 보낸 사진을 누가 가져갔나" }));
+    const kindText = { scene: "사진 전체", crop: "잘라 낸 사진" };
+    box.append(el("ul", {}, trace.publicFetches.map((p) => el("li", {
+      text: `${kindText[p.kind]}: ` + (p.fetches.length ? p.fetches.map((f) => `${f.method} ${f.status} · ${f.agent}`).join(" / ") : "아무도 가져가지 않음"),
+    }))));
+  }
   if (trace.sourceClues?.length) {
     box.append(el("h3", { text: "사진 출처 단서 (사진 전체로 렌즈를 돌린 결과)" }));
     box.append(el("ul", {}, trace.sourceClues.map((c) => el("li", { text: c }))));

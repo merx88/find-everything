@@ -11,6 +11,8 @@ export interface Collected {
   listings: Listing[];
   /** 같은 상품을 찾는 쇼핑 검색을 실제로 했는가 (했으면 가격 보충 검색을 다시 하지 않는다) */
   exactSearched: boolean;
+  /** 렌즈를 불렀고 오류는 없었는데 결과가 0개였는가. 검색 서비스가 사진을 열지 못하면 이렇게 된다 */
+  lensEmpty: boolean;
   /** 같은 상품 검색에 쓴 검색어. 하지 않았으면 null */
   exactQuery: string | null;
   /** 같은 상품 검색 결과 중 판정에 보내지 않은 것. 판매처에 가격을 붙이는 데만 쓴다 */
@@ -27,9 +29,6 @@ const MAX_EXACT = 4;
 /** 한 사이트의 렌즈 결과가 후보 자리를 독차지하지 않게 한다 */
 const MAX_LENS_PER_SITE = 2;
 const MAX_SIMILAR_QUERIES = 2;
-
-/** 렌즈가 빈 결과를 줄 때의 안내. 검색 서비스는 사진 주소를 열지 못해도 오류를 내지 않는다 */
-export const EMPTY_LENS_HINT = "공개 주소(PUBLIC_BASE_URL)를 외부에서 열 수 없으면 이렇게 됩니다. 터널이 켜져 있고 그 주소가 .env와 같은지 확인하세요";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const unique = (list: string[]) => [...new Set(list.map((q) => q.trim()).filter(Boolean))];
@@ -50,6 +49,7 @@ export async function collect(
   const { search } = deps;
   const warnings: string[] = [];
   let credits = 0;
+  let lensEmpty = false;
 
   const wantedColor = constraints.color?.trim() || null;
   /** 검색어의 색을 사용자가 원하는 색으로 바꾼다 */
@@ -79,7 +79,7 @@ export async function collect(
       const r = await search.lens(cropUrl);
       credits += r.credits;
       // 검색 서비스가 사진을 열지 못해도 오류 없이 빈 결과를 준다
-      if (r.hits.length === 0) warnings.push(`잘라 낸 사진의 렌즈 결과가 0개입니다. ${EMPTY_LENS_HINT}`);
+      lensEmpty = r.hits.length === 0;
       return r.hits;
     } catch (e) {
       warnings.push(`serper lens: ${message(e)}`);
@@ -161,5 +161,5 @@ export async function collect(
     }
   }
 
-  return { listings: [...listings.values()], exactSearched: exactHits !== null, exactQuery: exactHits !== null ? exactQuery : null, priceHits: usableExact.slice(MAX_EXACT), warnings, credits };
+  return { listings: [...listings.values()], exactSearched: exactHits !== null, lensEmpty, exactQuery: exactHits !== null ? exactQuery : null, priceHits: usableExact.slice(MAX_EXACT), warnings, credits };
 }

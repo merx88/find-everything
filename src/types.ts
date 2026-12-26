@@ -86,6 +86,13 @@ export type EngineRequest =
 
 export type LlmStep = "recognize" | "verify" | "followup";
 
+/** 공개한 사진을 가져간 요청 하나 */
+export interface PhotoFetch {
+  method: string;
+  status: number;
+  agent: string;
+}
+
 export interface Trace {
   requestId: string;
   steps: { name: string; ms: number }[];
@@ -93,6 +100,8 @@ export interface Trace {
   recognition: Recognition | null;
   /** 대상 품목을 잘라 낸 사진. /media/ 아래의 상대 경로 ("<요청 ID>/crop.jpg"). 테스트 화면에서 확인용 */
   cropPath: string | null;
+  /** 렌즈용으로 공개한 사진마다, 그 사진을 가져간 요청들. 검색 서비스가 사진을 실제로 받아 갔는지 보는 용도 */
+  publicFetches: { kind: "scene" | "crop"; fetches: PhotoFetch[] }[];
   /** 사진 전체로 렌즈를 돌려 얻은 출처 단서 ("제목 / 판매처") */
   sourceClues: string[];
   candidateCount: number;

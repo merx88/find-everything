@@ -11,11 +11,11 @@ import { pickSimilar } from "./match/similar.js";
 import { recognize } from "./recognize/recognize.js";
 import { composeAnswer } from "./reply/answer.js";
 import { MSG } from "./reply/messages.js";
-import { collect, EMPTY_LENS_HINT } from "./search/collect.js";
+import { collect } from "./search/collect.js";
 import { findDirectLinks, shoppingSearchLink } from "./search/links.js";
 import type { ConversationState, Store } from "./store/db.js";
 import type {
-  Answer, Constraints, EngineRequest, EngineResult, Identified, Item, LensHit, OutMessage, SearchProvider, Seller, ShoppingHit, SimilarCard, Trace,
+  Answer, Constraints, EngineRequest, EngineResult, Identified, Item, LensHit, OutMessage, PhotoFetch, SearchProvider, Seller, ShoppingHit, SimilarCard, Trace,
 } from "./types.js";
 
 /** 렌즈는 이미지 주소를 받으므로 사진을 잠깐 공개해야 한다. 요청이 끝나면 지운다 */
@@ -23,6 +23,8 @@ export interface Publisher {
   /** scene: 사진 전체, crop: 잘라 낸 물건 사진 */
   put(jpeg: Buffer, kind: "scene" | "crop"): Promise<string>;
   remove(url: string): Promise<void>;
+  /** 그 사진을 가져간 요청들. 기록하지 않는 구현이면 없다 */
+  fetches?(url: string): PhotoFetch[];
 }
 
 export interface EngineDeps {
@@ -73,7 +75,7 @@ export function createEngine(deps: EngineDeps): Engine {
     const startedAt = now();
     const trace: Trace = {
       requestId: newId(), steps: [], warnings: [], recognition: null, candidateCount: 0,
-      cropPath: null, sourceClues: [], judged: [], answer: null, costKrw: 0, error: null, models: {},
+      cropPath: null, publicFetches: [], sourceClues: [], judged: [], answer: null, costKrw: 0, error: null, models: {},
     };
     const messages: OutMessage[] = [];
     let closed = false; // 끝난 요청이 메시지를 더 보내지 못하게 한다
@@ -104,16 +106,31 @@ export function createEngine(deps: EngineDeps): Engine {
       return value;
     };
     // 렌즈용으로 공개한 사진들. 끝나면 모두 지운다
-    const published: string[] = [];
+    const published: { url: string; kind: "scene" | "crop" }[] = [];
+    /** 렌즈가 오류 없이 결과 0개를 준 사진 */
+    const emptyLens = new Set<"scene" | "crop">();
     const publish = async (jpeg: Buffer, kind: "scene" | "crop"): Promise<string> => {
       guard();
       const url = await deps.publisher!.put(jpeg, kind);
-      published.push(url);
+      published.push({ url, kind });
       return url;
     };
     const finish = async (kind: string): Promise<EngineResult> => {
       closed = true;
-      await Promise.allSettled(published.map((url) => deps.publisher!.remove(url)));
+      // 검색 서비스는 사진을 열지 못해도 오류 없이 결과 0개를 준다. 사진을 실제로 가져갔는지 기록을 보고 원인을 가른다
+      const fetchesOf = deps.publisher?.fetches?.bind(deps.publisher);
+      if (fetchesOf) trace.publicFetches = published.map((p) => ({ kind: p.kind, fetches: fetchesOf(p.url) }));
+      for (const photo of emptyLens) {
+        const label = photo === "scene" ? "사진 전체" : "잘라 낸 사진";
+        const fetches = trace.publicFetches.filter((f) => f.kind === photo).flatMap((f) => f.fetches);
+        const reason = !fetchesOf
+          ? "공개 주소(PUBLIC_BASE_URL)를 외부에서 열 수 없으면 이렇게 됩니다."
+          : fetches.some((f) => f.status === 200)
+            ? `사진은 가져갔는데 결과가 없었습니다 (가져간 곳: ${[...new Set(fetches.map((f) => f.agent))].join(", ")}).`
+            : "아무도 사진을 가져가지 않았습니다: 검색 서비스가 공개 주소(PUBLIC_BASE_URL)에 닿지 못합니다.";
+        trace.warnings.push(`${label}의 렌즈 결과가 0개입니다. ${reason}`);
+      }
+      await Promise.allSettled(published.map((p) => deps.publisher!.remove(p.url)));
       const answer = trace.answer;
       store.addRecord({
         id: trace.requestId,
@@ -159,6 +176,7 @@ export function createEngine(deps: EngineDeps): Engine {
 
       const collected = await timed("collect", () => collect(item, cropUrl, state.constraints, queriesOverride, state.sceneHits ?? [], { search: deps.search, verifyMax: config.verifyMax }));
       trace.warnings.push(...collected.warnings);
+      if (collected.lensEmpty) emptyLens.add("crop");
       trace.candidateCount = collected.listings.length;
       addCredits(collected.credits);
 
@@ -270,7 +288,7 @@ export function createEngine(deps: EngineDeps): Engine {
             try {
               const result = await deps.search.lens(await publish(frame, "scene"));
               addCredits(result.credits);
-              if (result.hits.length === 0) trace.warnings.push(`사진 전체의 렌즈 결과가 0개입니다. ${EMPTY_LENS_HINT}`);
+              if (result.hits.length === 0) emptyLens.add("scene");
               return result.hits;
             } catch (e) {
               if (e instanceof CancelledError) throw e;
