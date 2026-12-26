@@ -42,6 +42,7 @@ interface World {
   judgeName?: { brand: string; productName: string } | null;
   followup?: unknown;
   lens?: LensHit[] | Error;
+  removeError?: Error;
   /** 공개한 사진을 가져간 기록 */
   fetchesByKind?: Partial<Record<"scene" | "crop", { method: string; status: number; agent: string }[]>>;
   /** 사진 전체로 렌즈를 돌렸을 때의 결과 */
@@ -126,6 +127,7 @@ function setup(world: World) {
           },
           async remove(url) {
             calls.removed.push(url);
+            if (world.removeError) throw world.removeError;
           },
           fetches: (url) => (world.fetchesByKind?.[url.includes("/scene/") ? "scene" : "crop"] ?? []),
         },
@@ -682,4 +684,11 @@ test("렌즈 결과가 0개일 때 경고가 사진을 가져갔는지 여부를
   const text = (await fetched.engine.handle(mediaReq())).trace.warnings.join("\n");
   expect(text).toMatch(/사진 전체.*사진은 가져갔는데/);
   expect(text).toMatch(/잘라 낸 사진.*사진은 가져갔는데/);
+});
+
+test("공개한 사진을 지우지 못하면 경고를 남긴다 (외부 저장소에 사진이 남을 수 있으므로)", async () => {
+  const w = setup(sameWorld({ removeError: new Error("Cloudinary destroy 실패 (500)") }));
+  const r = await w.engine.handle(mediaReq());
+  expect(r.trace.warnings.join("\n")).toMatch(/공개한 사진을 지우지 못했습니다.*500/);
+  expect(texts(r)[1]).toBe("찾았어요! 같은 상품이에요 ✨\n브랜드A · 하프코트");
 });

@@ -12,6 +12,8 @@ export interface Config {
   /** Serper 크레딧 하나의 원화 값 (비용 추정용) */
   serperKrwPerCredit: number;
   publicBaseUrl: string | null;
+  /** 렌즈에 보낼 사진을 올릴 Cloudinary 계정. 세 값이 모두 있어야 쓴다 */
+  cloudinary: { cloudName: string; apiKey: string; apiSecret: string } | null;
   dailyLimit: number;
   verifyMax: number;
   frameCount: number;
@@ -65,6 +67,10 @@ export function loadConfig(env: Env): Config {
     serperBase: (str("SERPER_BASE") ?? "https://google.serper.dev").replace(/\/+$/, ""),
     serperKrwPerCredit: num("FE_SERPER_KRW_PER_CREDIT", 1.4, 0),
     publicBaseUrl: str("PUBLIC_BASE_URL")?.replace(/\/+$/, "") ?? null,
+    cloudinary:
+      str("CLOUDINARY_CLOUD_NAME") && str("CLOUDINARY_API_KEY") && str("CLOUDINARY_API_SECRET")
+        ? { cloudName: str("CLOUDINARY_CLOUD_NAME")!, apiKey: str("CLOUDINARY_API_KEY")!, apiSecret: str("CLOUDINARY_API_SECRET")! }
+        : null,
     dailyLimit: num("FE_DAILY_LIMIT", 30, 1),
     verifyMax: num("FE_VERIFY_MAX", 22, 1),
     frameCount: num("FE_FRAME_COUNT", 6, 1),

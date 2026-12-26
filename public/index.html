@@ -14,7 +14,7 @@
   body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
   #status { margin: 12px 24px 0; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; }
   #status.fail { background: #fdecea; border: 1px solid #e0a39c; color: #8a1f14; }
-  #status.off { background: #fff6dc; border: 1px solid #e3cf8a; color: #6b5300; }
+  #status.off, #status.warn { background: #fff6dc; border: 1px solid #e3cf8a; color: #6b5300; }
   #status.ok { background: #e9f4ee; border: 1px solid #a9cdb8; color: #1f5a3a; }
   header { display: flex; align-items: baseline; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { font-size: 17px; margin: 0; }
@@ -116,7 +116,7 @@ async function showStatus() {
   try {
     const { publicUrl } = await (await fetch("/api/status")).json();
     const box = $("status");
-    const lead = { ok: "렌즈(사진으로 찾기) 사용 가능: ", off: "렌즈(사진으로 찾기) 꺼짐: ", fail: "렌즈(사진으로 찾기)가 동작하지 않습니다: " }[publicUrl.status];
+    const lead = { ok: "렌즈(사진으로 찾기) 사용 가능: ", off: "렌즈(사진으로 찾기) 꺼짐: ", warn: "렌즈(사진으로 찾기)가 동작하지 않을 수 있습니다: ", fail: "렌즈(사진으로 찾기)가 동작하지 않습니다: " }[publicUrl.status];
     box.textContent = lead + publicUrl.detail;
     box.className = publicUrl.status;
     box.hidden = false;

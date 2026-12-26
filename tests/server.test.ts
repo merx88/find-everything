@@ -280,7 +280,7 @@ describe("공개 주소 확인", () => {
   });
 
   test("공개 주소로 올린 사진이 그대로 열리면 정상, 확인용 사진은 지운다", async () => {
-    const config = cfg("https://abc.trycloudflare.com");
+    const config = cfg("https://photos.my-service.example");
     expect(await checkPublicUrl(config, throughTunnel(config))).toMatchObject({ status: "ok" });
     expect(existsSync(join(dir, "public-crops")) ? readdirSync(join(dir, "public-crops")) : []).toEqual([]);
   });
@@ -323,4 +323,45 @@ test("공개 사진을 누가 가져갔는지 기록한다 (검색 서비스가 
   // 지우면 기록도 지운다
   await publisher.remove(url);
   expect(publisher.fetches!(url)).toEqual([]);
+});
+
+describe("Cloudinary로 사진 공개", () => {
+  const cloud = () => loadConfig({ FE_DATA_DIR: dir, CLOUDINARY_CLOUD_NAME: "c", CLOUDINARY_API_KEY: "k", CLOUDINARY_API_SECRET: "s", PUBLIC_BASE_URL: "https://abc.trycloudflare.com" });
+  const service = (): { fetchFn: typeof fetch; calls: string[] } => {
+    const calls: string[] = [];
+    const fetchFn: typeof fetch = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith("/image/upload")) return new Response(JSON.stringify({ secure_url: "https://res.cloudinary.com/c/image/upload/v1/find-everything/p.jpg" }), { status: 200 });
+      if (url.endsWith("/image/destroy")) return new Response(JSON.stringify({ result: "ok" }), { status: 200 });
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "Content-Type": "image/jpeg" } });
+    };
+    return { fetchFn, calls };
+  };
+
+  test("설정이 있으면 터널 주소보다 먼저 쓴다", async () => {
+    const { fetchFn, calls } = service();
+    const publisher = createPublisher(cloud(), undefined, fetchFn)!;
+    expect(await publisher.put(Buffer.from("x"), "scene")).toBe("https://res.cloudinary.com/c/image/upload/v1/find-everything/p.jpg");
+    expect(calls).toEqual(["https://api.cloudinary.com/v1_1/c/image/upload"]);
+    expect(existsSync(join(dir, "public-crops"))).toBe(false);
+  });
+
+  test("확인: 올리고, 그 주소가 열리는지 보고, 지운다", async () => {
+    const { fetchFn, calls } = service();
+    const r = await checkPublicUrl(cloud(), fetchFn);
+    expect(r).toMatchObject({ status: "ok", detail: expect.stringMatching(/Cloudinary/) });
+    expect(calls.map((u) => u.split("/").pop())).toEqual(["upload", "p.jpg", "destroy"]);
+  });
+
+  test("확인: 올리기가 실패하면 이유와 함께 실패", async () => {
+    const fetchFn: typeof fetch = async () => new Response(JSON.stringify({ error: { message: "Invalid cloud_name c" } }), { status: 401 });
+    expect(await checkPublicUrl(cloud(), fetchFn)).toMatchObject({ status: "fail", detail: expect.stringMatching(/Invalid cloud_name/) });
+  });
+});
+
+test("임시 터널 주소는 사진이 열려도 주의로 표시한다 (검색 서비스가 가져가지 않는 것을 확인했다)", async () => {
+  const config = loadConfig({ FE_DATA_DIR: dir, PUBLIC_BASE_URL: "https://abc-def.trycloudflare.com" });
+  const through: typeof fetch = async (input) => createPublicApp(config).request(new URL(String(input)).pathname);
+  expect(await checkPublicUrl(config, through)).toMatchObject({ status: "warn", detail: expect.stringMatching(/trycloudflare.*Cloudinary/s) });
 });

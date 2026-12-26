@@ -54,3 +54,9 @@ test("Serper 설정 덮어쓰기", () => {
   expect(c.serperBase).toBe("http://localhost:9");
   expect(c.serperKrwPerCredit).toBe(2);
 });
+
+test("Cloudinary 설정: 세 값이 모두 있어야 켜진다", () => {
+  expect(loadConfig({}).cloudinary).toBeNull();
+  expect(loadConfig({ CLOUDINARY_CLOUD_NAME: "c", CLOUDINARY_API_KEY: "k" }).cloudinary).toBeNull();
+  expect(loadConfig({ CLOUDINARY_CLOUD_NAME: "c", CLOUDINARY_API_KEY: "k", CLOUDINARY_API_SECRET: "s" }).cloudinary).toEqual({ cloudName: "c", apiKey: "k", apiSecret: "s" });
+});

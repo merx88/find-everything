@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { loadConfig, type Config } from "./config.js";
+import sharp from "sharp";
+import { createCloudinaryPublisher } from "./publish/cloudinary.js";
 import { createEngine, type Engine, type HandleOptions, type Publisher } from "./engine.js";
 import { GradeSchema, summarize, type Grade, type RunResult } from "./eval/summary.js";
 import { createLlm } from "./llm/client.js";
@@ -46,7 +48,9 @@ export function createAccessLog(): AccessLog {
   };
 }
 
-export function createPublisher(config: Config, log?: AccessLog): Publisher | null {
+export function createPublisher(config: Config, log?: AccessLog, fetchFn: typeof fetch = fetch): Publisher | null {
+  // Cloudinary 설정이 있으면 그쪽에 올린다. 검색 서비스가 임시 터널 주소의 사진은 가져가지 않기 때문이다
+  if (config.cloudinary) return createCloudinaryPublisher(config.cloudinary, fetchFn);
   const publicBaseUrl = config.publicBaseUrl;
   if (!publicBaseUrl) return null;
   const dir = join(config.dataDir, "public-crops");
@@ -70,7 +74,7 @@ export function createPublisher(config: Config, log?: AccessLog): Publisher | nu
 }
 
 export interface PublicUrlCheck {
-  status: "off" | "ok" | "fail";
+  status: "off" | "ok" | "warn" | "fail";
   detail: string;
 }
 
@@ -86,8 +90,9 @@ const PROBE_JPEG = Buffer.from(
  * 렌즈 검색 서비스는 사진을 열지 못해도 오류 없이 빈 결과를 주기 때문에, 터널이 꺼졌거나 주소가 바뀐 것을 달리 알 방법이 없다.
  */
 export async function checkPublicUrl(config: Config, fetchFn: typeof fetch = fetch): Promise<PublicUrlCheck> {
+  if (config.cloudinary) return checkCloudinary(config, fetchFn);
   const publisher = createPublisher(config);
-  if (!publisher || !config.publicBaseUrl) return { status: "off", detail: "PUBLIC_BASE_URL이 없어 렌즈(사진으로 찾기)를 쓰지 않습니다." };
+  if (!publisher || !config.publicBaseUrl) return { status: "off", detail: "사진을 공개할 곳(Cloudinary 설정 또는 PUBLIC_BASE_URL)이 없어 렌즈(사진으로 찾기)를 쓰지 않습니다." };
   let host: string;
   try {
     host = new URL(config.publicBaseUrl).hostname;
@@ -106,11 +111,35 @@ export async function checkPublicUrl(config: Config, fetchFn: typeof fetch = fet
     if (!type.startsWith("image/") || !body.equals(PROBE_JPEG)) {
       return { status: "fail", detail: `공개 주소에서 사진이 아닌 것이 옵니다 (${type || "형식 없음"}). 터널이 다른 포트를 가리키거나 터널 서비스의 안내 페이지가 끼어든 것일 수 있습니다.` };
     }
+    if (/(^|\.)trycloudflare\.com$/i.test(host)) {
+      return {
+        status: "warn",
+        detail: `공개 주소로 사진은 열리지만 임시 터널(trycloudflare.com) 주소입니다. 2026-12-27에 확인했을 때 검색 서비스가 이 주소의 사진을 가져가지 않아 렌즈 결과가 0개였습니다. .env에 Cloudinary 설정을 넣는 방법을 권합니다 (README 참고).`,
+      };
+    }
     return { status: "ok", detail: `공개 주소로 사진이 열립니다 (${config.publicBaseUrl}).` };
   } catch (e) {
     return { status: "fail", detail: `공개 주소에 연결하지 못했습니다: ${message(e)}. 터널이 꺼졌거나 주소가 바뀌었을 수 있습니다 (${config.publicBaseUrl}).` };
   } finally {
     await publisher.remove(url);
+  }
+}
+
+async function checkCloudinary(config: Config, fetchFn: typeof fetch): Promise<PublicUrlCheck> {
+  const publisher = createCloudinaryPublisher(config.cloudinary!, fetchFn);
+  let url: string | null = null;
+  try {
+    // Cloudinary는 실제 이미지만 받으므로 작은 사진을 만들어 올린다
+    const probe = await sharp({ create: { width: 16, height: 16, channels: 3, background: "#888888" } }).jpeg().toBuffer();
+    url = await publisher.put(probe, "crop");
+    const res = await fetchFn(url, { signal: AbortSignal.timeout(8000) });
+    const type = res.headers.get("content-type") ?? "";
+    if (!res.ok || !type.startsWith("image/")) return { status: "fail", detail: `Cloudinary에 올린 사진이 열리지 않습니다 (${res.status} ${type}).` };
+    return { status: "ok", detail: `Cloudinary(${config.cloudinary!.cloudName})에 사진을 올려 공개합니다. 요청이 끝나면 지웁니다.` };
+  } catch (e) {
+    return { status: "fail", detail: `Cloudinary 확인 실패: ${message(e)}. .env의 CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET을 확인하세요.` };
+  } finally {
+    if (url) await publisher.remove(url).catch(() => {});
   }
 }
 
@@ -290,7 +319,7 @@ async function main() {
   if (!config.openRouterApiKey) throw new Error("OPENROUTER_API_KEY가 없습니다. .env에 넣어 주세요.");
   if (!config.model) console.warn("FE_MODEL이 비어 있습니다. 테스트 화면에서 요청마다 모델 ID를 넣어야 합니다.");
   if (!config.serperApiKey) console.warn("SERPER_API_KEY가 없어 상품을 찾을 수 없습니다.");
-  if (!config.publicBaseUrl) console.warn("PUBLIC_BASE_URL이 없어 렌즈(사진으로 찾기)를 건너뜁니다. 캡션에 브랜드가 있을 때만 같은 상품을 찾습니다.");
+  if (!config.publicBaseUrl && !config.cloudinary) console.warn("사진을 공개할 곳(Cloudinary 설정 또는 PUBLIC_BASE_URL)이 없어 렌즈(사진으로 찾기)를 건너뜁니다. 캡션에 브랜드가 있을 때만 같은 상품을 찾습니다.");
 
   const accessLog = createAccessLog();
   const { engine, store } = buildEngine(config, accessLog);
@@ -306,10 +335,13 @@ async function main() {
   serve({ fetch: createApp(engine, store, config).fetch, port: config.port, hostname: config.host }, (info) => {
     console.log(`테스트 화면: http://localhost:${info.port}`);
   });
-  if (config.publicBaseUrl) {
+  const reportCheck = (check: PublicUrlCheck) => (check.status === "ok" ? console.log(`사진 공개 확인: ${check.detail}`) : console.warn(`⚠ 사진 공개 확인: ${check.detail}`));
+  if (config.cloudinary) {
+    void checkPublicUrl(config).then(reportCheck);
+  } else if (config.publicBaseUrl) {
     serve({ fetch: createPublicApp(config, accessLog).fetch, port: config.publicPort, hostname: "127.0.0.1" }, (info) => {
       console.log(`공개 전용 서버(렌즈에 보낼 사진만): http://localhost:${info.port}  ← 터널은 이 포트에 걸고, 그 주소를 PUBLIC_BASE_URL에 넣습니다`);
-      void checkPublicUrl(config).then((check) => (check.status === "ok" ? console.log(`공개 주소 확인: ${check.detail}`) : console.warn(`⚠ 공개 주소 확인 실패: ${check.detail}`)));
+      void checkPublicUrl(config).then(reportCheck);
     });
   }
 }

@@ -124,13 +124,14 @@ export function createEngine(deps: EngineDeps): Engine {
         const label = photo === "scene" ? "사진 전체" : "잘라 낸 사진";
         const fetches = trace.publicFetches.filter((f) => f.kind === photo).flatMap((f) => f.fetches);
         const reason = !fetchesOf
-          ? "공개 주소(PUBLIC_BASE_URL)를 외부에서 열 수 없으면 이렇게 됩니다."
+          ? "검색 서비스가 사진을 열지 못했거나, 정말 결과가 없는 경우입니다."
           : fetches.some((f) => f.status === 200)
             ? `사진은 가져갔는데 결과가 없었습니다 (가져간 곳: ${[...new Set(fetches.map((f) => f.agent))].join(", ")}).`
             : "아무도 사진을 가져가지 않았습니다: 검색 서비스가 공개 주소(PUBLIC_BASE_URL)에 닿지 못합니다.";
         trace.warnings.push(`${label}의 렌즈 결과가 0개입니다. ${reason}`);
       }
-      await Promise.allSettled(published.map((p) => deps.publisher!.remove(p.url)));
+      const removals = await Promise.allSettled(published.map((p) => deps.publisher!.remove(p.url)));
+      for (const r of removals) if (r.status === "rejected") trace.warnings.push(`공개한 사진을 지우지 못했습니다: ${message(r.reason)}`);
       const answer = trace.answer;
       store.addRecord({
         id: trace.requestId,
@@ -163,7 +164,7 @@ export function createEngine(deps: EngineDeps): Engine {
       if (item.boxUncertain) {
         trace.warnings.push("품목 영역이 불확실해 렌즈(사진으로 찾기)를 건너뜁니다");
       } else if (!deps.publisher) {
-        trace.warnings.push("PUBLIC_BASE_URL이 없어 렌즈(사진으로 찾기)를 건너뜁니다");
+        trace.warnings.push("사진을 공개할 곳(Cloudinary 설정 또는 PUBLIC_BASE_URL)이 없어 렌즈(사진으로 찾기)를 건너뜁니다");
       } else {
         try {
           cropUrl = await publish(crop, "crop");
