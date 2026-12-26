@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>find-everything 테스트 화면</title>
+<style>
+  :root {
+    --bg: #f4f4f2; --panel: #ffffff; --ink: #1c1c1a; --muted: #6b6b66; --line: #deded9;
+    --accent: #2f5d50; --accent-ink: #ffffff; --bubble: #ecece8; --warn: #8a5a00; --bad: #a3271f;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  #status { margin: 12px 24px 0; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; }
+  #status.fail { background: #fdecea; border: 1px solid #e0a39c; color: #8a1f14; }
+  #status.off, #status.warn { background: #fff6dc; border: 1px solid #e3cf8a; color: #6b5300; }
+  #status.ok { background: #e9f4ee; border: 1px solid #a9cdb8; color: #1f5a3a; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; }
+  header nav a { color: var(--accent); text-decoration: none; margin-right: 12px; }
+  header nav a[aria-current] { font-weight: 600; text-decoration: underline; }
+  main { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 20px; padding: 20px 24px; max-width: 1400px; margin: 0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+  h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+  input[type=text], textarea, select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff; color: var(--ink); }
+  textarea { min-height: 64px; resize: vertical; }
+  input[type=file] { width: 100%; font: inherit; }
+  button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--accent); padding: 8px 14px; background: var(--accent); color: var(--accent-ink); }
+  button.secondary { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .actions { margin-top: 16px; display: flex; gap: 8px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .right { display: grid; gap: 20px; align-content: start; }
+  #chat { display: flex; flex-direction: column; gap: 10px; min-height: 120px; }
+  .bubble { align-self: flex-start; max-width: 520px; background: var(--bubble); border-radius: 16px; padding: 10px 14px; white-space: pre-wrap; }
+  .bubble.me { align-self: flex-end; background: var(--accent); color: var(--accent-ink); }
+  .cards { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 4px; }
+  .card { flex: 0 0 200px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: #fff; display: flex; flex-direction: column; }
+  .card img { width: 100%; height: 200px; object-fit: cover; background: var(--bubble); }
+  .card .body { padding: 10px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  .card .title { font-weight: 600; font-size: 13px; }
+  .card .subtitle { font-size: 13px; color: var(--muted); }
+  .card a { margin-top: auto; display: block; text-align: center; padding: 7px; border-top: 1px solid var(--line); color: var(--accent); text-decoration: none; font-size: 13px; }
+  .quick { display: flex; gap: 8px; flex-wrap: wrap; }
+  .quick button { border-radius: 999px; background: #fff; color: var(--accent); padding: 5px 14px; }
+  .followup { display: flex; gap: 8px; margin-top: 14px; }
+  .followup input { flex: 1; }
+  .empty { color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 13px; margin-bottom: 12px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; }
+  .warn { color: var(--warn); } .bad { color: var(--bad); font-weight: 600; }
+  h3 { font-size: 13px; margin: 16px 0 6px; }
+  .tablewrap { overflow-x: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>find-everything 테스트 화면</h1>
+  <nav><a href="/" aria-current="page">요청 보내기</a><a href="/eval.html">평가</a></nav>
+</header>
+<div id="status" role="status" hidden></div>
+<main>
+  <section>
+    <h2>공유 흉내 내기</h2>
+    <form id="form">
+      <label for="file">이미지나 영상 파일</label>
+      <input id="file" name="file" type="file" accept="image/*,video/*">
+      <label for="kind">콘텐츠 종류</label>
+      <select id="kind" name="kind">
+        <option value="reel">릴스</option>
+        <option value="post">게시물</option>
+        <option value="screenshot" selected>스크린샷</option>
+      </select>
+      <label for="caption">캡션</label>
+      <textarea id="caption" name="caption" placeholder="게시물에 적힌 글"></textarea>
+      <label for="text">함께 보낸 말</label>
+      <input id="text" name="text" type="text" placeholder="이 코트 찾아줘">
+      <label for="userId">사용자 ID</label>
+      <input id="userId" name="userId" type="text" value="tester">
+      <label for="model">모델 ID (OpenRouter)</label>
+      <input id="model" name="model" type="text" placeholder="비우면 .env의 FE_MODEL">
+      <div class="hint">이 요청에만 쓸 모델입니다. 브라우저에 기억해 둡니다.</div>
+      <div class="actions">
+        <button id="send" type="submit">보내기</button>
+        <button id="reset" type="button" class="secondary">대화 지우기</button>
+      </div>
+    </form>
+  </section>
+
+  <div class="right">
+    <section>
+      <h2>답장 미리보기</h2>
+      <div id="chat"><div class="empty">파일을 올리고 보내기를 누르면 봇의 답장이 여기에 보입니다.</div></div>
+      <form id="followup" class="followup">
+        <input id="followupText" type="text" placeholder="후속 요청 (예: 더 싼 거 없어?)" aria-label="후속 요청">
+        <button type="submit" class="secondary">보내기</button>
+      </form>
+    </section>
+    <section>
+      <h2>내부 과정</h2>
+      <div id="trace"><div class="empty">요청을 보내면 인식 결과, 후보 판정, 시간과 비용이 여기에 보입니다.</div></div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+
+// 렌즈는 공개 주소로 사진을 열 수 있어야 동작한다. 열리지 않아도 오류가 나지 않으므로 여기서 미리 알려 준다
+async function showStatus() {
+  try {
+    const { publicUrl } = await (await fetch("/api/status")).json();
+    const box = $("status");
+    const lead = { ok: "렌즈(사진으로 찾기) 사용 가능: ", off: "렌즈(사진으로 찾기) 꺼짐: ", warn: "렌즈(사진으로 찾기)가 동작하지 않을 수 있습니다: ", fail: "렌즈(사진으로 찾기)가 동작하지 않습니다: " }[publicUrl.status];
+    box.textContent = lead + publicUrl.detail;
+    box.className = publicUrl.status;
+    box.hidden = false;
+  } catch {
+    // 상태를 못 읽어도 화면은 그대로 쓴다
+  }
+}
+showStatus();
+/** 문자열은 항상 textContent로 넣는다 */
+const el = (tag, props = {}, children = []) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "text") node.textContent = v;
+    else if (k === "class") node.className = v;
+    else node.setAttribute(k, v);
+  }
+  for (const child of children) node.append(child);
+  return node;
+};
+const won = (n) => `${Math.round(n * 10) / 10}원`;
+const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : "#");
+
+const chat = $("chat");
+const modelInput = $("model");
+modelInput.value = localStorage.getItem("fe-model") ?? "";
+modelInput.addEventListener("change", () => localStorage.setItem("fe-model", modelInput.value.trim()));
+
+let busy = false;
+const setBusy = (b) => { busy = b; for (const btn of document.querySelectorAll("button")) btn.disabled = b; };
+const clearEmpty = (node) => node.querySelector(".empty")?.remove();
+
+function addMine(text) { clearEmpty(chat); chat.append(el("div", { class: "bubble me", text })); }
+
+function addMessages(messages) {
+  clearEmpty(chat);
+  for (const m of messages) {
+    if (m.type === "text") {
+      chat.append(el("div", { class: "bubble", text: m.text }));
+      if (m.quickReplies?.length) {
+        const row = el("div", { class: "quick" });
+        for (const q of m.quickReplies) {
+          const btn = el("button", { type: "button", text: q.title });
+          btn.addEventListener("click", () => { addMine(q.title); post("/api/button", JSON.stringify({ userId: $("userId").value, payload: q.payload, model: modelInput.value.trim() || undefined }), { "Content-Type": "application/json" }); });
+          row.append(btn);
+        }
+        chat.append(row);
+      }
+    } else {
+      const row = el("div", { class: "cards" });
+      for (const c of m.cards) {
+        row.append(el("div", { class: "card" }, [
+          el("img", { src: safeUrl(c.imageUrl), alt: "", loading: "lazy", referrerpolicy: "no-referrer" }),
+          el("div", { class: "body" }, [el("div", { class: "title", text: c.title }), el("div", { class: "subtitle", text: c.subtitle })]),
+          el("a", { href: safeUrl(c.url), target: "_blank", rel: "noopener noreferrer", text: c.buttonTitle }),
+        ]));
+      }
+      chat.append(row);
+    }
+  }
+  chat.lastElementChild?.scrollIntoView({ block: "nearest" });
+}
+
+function table(headers, rows) {
+  const t = el("table");
+  t.append(el("thead", {}, [el("tr", {}, headers.map((h) => el("th", { text: h })))]));
+  t.append(el("tbody", {}, rows.map((r) => el("tr", {}, r.map((cell) => el("td", { text: String(cell ?? "") }))))));
+  return el("div", { class: "tablewrap" }, [t]);
+}
+
+function showTrace(trace, totalMs) {
+  const box = $("trace");
+  box.replaceChildren();
+  const kv = el("dl", { class: "kv" });
+  const add = (k, v, cls) => kv.append(el("dt", { text: k }), el("dd", cls ? { text: v, class: cls } : { text: v }));
+  add("요청 ID", trace.requestId);
+  add("걸린 시간", `${(totalMs / 1000).toFixed(1)}초 (${trace.steps.map((s) => `${s.name} ${(s.ms / 1000).toFixed(1)}초`).join(", ") || "단계 없음"})`);
+  add("비용 추정", won(trace.costKrw));
+  add("쓴 모델", Object.entries(trace.models).map(([k, v]) => `${k}: ${v}`).join(", ") || "없음");
+  add("후보 수", String(trace.candidateCount));
+  const a = trace.answer;
+  if (a) {
+    add("결과", a.kind === "found"
+      ? `판매처 ${a.sellers.length}곳, 비슷한 상품 ${a.similar.length}개${a.sellersHiddenByPrice ? " (가격 조건으로 판매처가 모두 빠짐)" : ""}`
+      : "결과 없음");
+    if (a.kind === "found") add("상품 이름", a.identified ? `${a.identified.brand} · ${a.identified.productName}` : "모름");
+  }
+  if (trace.error) add("오류", trace.error, "bad");
+  box.append(kv);
+
+  if (trace.warnings.length) {
+    box.append(el("h3", { text: "경고" }));
+    box.append(el("ul", { class: "warn" }, trace.warnings.map((w) => el("li", { text: w }))));
+  }
+  if (trace.cropPath) {
+    box.append(el("h3", { text: "잘라 낸 사진 (AI가 잡은 영역. 이 사진으로 렌즈 검색을 합니다)" }));
+    box.append(el("img", { src: `/media/${trace.cropPath}`, alt: "잘라 낸 사진", style: "max-width:220px;max-height:260px;border-radius:8px;border:1px solid #ddd" }));
+  }
+  if (trace.publicFetches?.length) {
+    box.append(el("h3", { text: "렌즈에 보낸 사진을 누가 가져갔나" }));
+    const kindText = { scene: "사진 전체", crop: "잘라 낸 사진" };
+    box.append(el("ul", {}, trace.publicFetches.map((p) => el("li", {
+      text: `${kindText[p.kind]}: ` + (p.fetches.length ? p.fetches.map((f) => `${f.method} ${f.status} · ${f.agent}`).join(" / ") : "아무도 가져가지 않음"),
+    }))));
+  }
+  if (trace.sourceClues?.length) {
+    box.append(el("h3", { text: "사진 출처 단서 (사진 전체로 렌즈를 돌린 결과)" }));
+    box.append(el("ul", {}, trace.sourceClues.map((c) => el("li", { text: c }))));
+  }
+  const rec = trace.recognition;
+  if (rec) {
+    box.append(el("h3", { text: `인식된 품목 (대상: ${rec.targetId ?? "없음"}${Object.keys(rec.constraints).length ? `, 조건: ${JSON.stringify(rec.constraints)}` : ""})` }));
+    box.append(table(["ID", "이름", "종류", "범위", "색·소재·핏", "브랜드 단서", "눈에 띔", "검색어"],
+      rec.items.map((i) => [i.id, i.label, i.category, i.scope === "in" ? "안" : "밖", [i.color, i.material, i.fit].filter(Boolean).join(" · "),
+        i.brand ? `${i.brand} ${i.productName ?? ""} (${i.brandSource ?? "?"})` : "", i.prominence, i.queries.join(" / ") + (i.exactQuery ? ` | 같은 상품: ${i.exactQuery}` : "")])));
+  }
+  if (trace.judged.length) {
+    box.append(el("h3", { text: "후보별 판정" }));
+    const verdictText = { same: "같은 상품", similar: "비슷함", unrelated: "무관" };
+    const originText = { lens: "렌즈", lens_scene: "렌즈(사진 전체)", shopping_exact: "쇼핑(같은 상품)", shopping_similar: "쇼핑(비슷한 상품)" };
+    const kindText = { store: "쇼핑몰", resale: "리셀", used: "중고", other: "그 외" };
+    box.append(table(["판정", "출처", "종류", "유사도", "같은 색", "가격", "판매처", "제목"],
+      [...trace.judged].sort((x, y) => y.similarity - x.similarity).map((v) => [
+        verdictText[v.verdict] ?? v.verdict, originText[v.origin] ?? v.origin, (kindText[v.pageKind] ?? v.pageKind) + (v.overseas ? " · 해외" : ""),
+        v.similarity, v.sameColor ? "예" : "아니오", v.price === null ? "-" : `${v.price.toLocaleString("ko-KR")}원`, v.seller, v.title])));
+  }
+}
+
+async function post(url, body, headers) {
+  if (busy) return;
+  setBusy(true);
+  const started = performance.now();
+  try {
+    const res = await fetch(url, { method: "POST", body, headers });
+    const json = await res.json().catch(() => ({ error: `응답을 읽을 수 없습니다 (${res.status})` }));
+    if (!res.ok) { addMessages([{ type: "text", text: `요청 실패: ${json.error ?? res.status}` }]); return; }
+    addMessages(json.messages);
+    showTrace(json.trace, performance.now() - started);
+  } catch (e) {
+    addMessages([{ type: "text", text: `요청 실패: ${e.message}` }]);
+  } finally {
+    setBusy(false);
+  }
+}
+
+$("form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const fd = new FormData($("form"));
+  const file = $("file").files[0];
+  const text = $("text").value.trim();
+  if (!file && !text) { addMessages([{ type: "text", text: "파일이나 글 중 하나는 넣어 주세요." }]); return; }
+  addMine(file ? `[${$("kind").selectedOptions[0].textContent} 공유: ${file.name}]${text ? `\n${text}` : ""}` : text);
+  post("/api/request", fd);
+});
+
+$("followup").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const text = $("followupText").value.trim();
+  if (!text) return;
+  const fd = new FormData();
+  fd.set("userId", $("userId").value);
+  fd.set("text", text);
+  if (modelInput.value.trim()) fd.set("model", modelInput.value.trim());
+  addMine(text);
+  $("followupText").value = "";
+  post("/api/request", fd);
+});
+
+$("reset").addEventListener("click", () => {
+  chat.replaceChildren(el("div", { class: "empty", text: "파일을 올리고 보내기를 누르면 봇의 답장이 여기에 보입니다." }));
+  $("trace").replaceChildren(el("div", { class: "empty", text: "요청을 보내면 인식 결과, 후보 판정, 시간과 비용이 여기에 보입니다." }));
+  $("userId").value = `tester-${Date.now().toString(36)}`;
+});
+</script>
+</body>
+</html>
